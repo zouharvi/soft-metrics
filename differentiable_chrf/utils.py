@@ -46,8 +46,8 @@ def get_data() -> list[Item]:
             with open("data/wmt26-pearmut.json", "w") as f:
                 json.dump([item._asdict() for item in data_items], f, indent=2, ensure_ascii=False)
 
-    with open("data/wmt26-pearmut.json", "r") as f:
-        data_items = [Item(**item) for item in json.load(f)]
+        with open("data/wmt26-pearmut.json", "r") as f:
+            data_items = [Item(**item) for item in json.load(f)]
     return data_items
 
 

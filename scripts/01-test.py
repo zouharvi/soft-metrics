@@ -4,7 +4,7 @@ import fastchrf
 import torch
 
 def basic_chrf(ref: str, hyp: str) -> float:
-    return fastchrf.pairwise_chrf([[ref]], [[hyp]])[0][0][0] / 100
+    return fastchrf.pairwise_chrf([[ref]], [[hyp]], 6, 2, False)[0][0][0] / 100 # type: ignore
 
 def diff_chrf_tensor(
     preds: torch.Tensor, 
