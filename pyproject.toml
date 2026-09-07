@@ -1,0 +1,28 @@
+[project]
+name = "differentiable-chrf"
+version = "0.0.0"
+license = { text = "MIT" }
+requires-python = ">=3.12"
+authors = [{ name = "Vilém Zouhar", email = "vilem.zouhar@gmail.com" }]
+keywords = [
+    "evaluation",
+    "machine translation",
+    "chrf",
+    "automated metrics"
+]
+dependencies = [
+    "fastchrf >= 0.1",
+    "torch >= 2.14",
+]
+
+
+[project.urls]
+Repository = "https://github.com/zouharvi/differentiable-chrf"
+Issues = "https://github.com/zouharvi/differentiable-chrf/issues"
+
+[tool.setuptools]
+packages = ["differentiable_chrf"]
+
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
