@@ -6,7 +6,7 @@ class Item(NamedTuple):
     tgts: list[str]
      
 
-def get_data() -> list[Item]:
+def get_data_raw() -> list[Item]:
     import os
     import requests
     import contextlib

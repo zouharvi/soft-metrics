@@ -127,10 +127,10 @@ for ref_str, hyp_str in testset:
 # %%
 
 
-from differentiable_chrf.utils import get_data
+from differentiable_chrf.utils import get_data_raw
 from differentiable_chrf.utils import evaluate_ordering
 
-testset = get_data()[:100]
+testset = get_data_raw()[:100]
 basic_chrf_y = [
     [basic_chrf(item.ref, hyp) for hyp in item.tgts]
     for item in testset

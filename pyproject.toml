@@ -1,5 +1,5 @@
 [project]
-name = "differentiable-chrf"
+name = "soft-chrf"
 version = "0.0.0"
 license = { text = "MIT" }
 requires-python = ">=3.12"
@@ -17,11 +17,11 @@ dependencies = [
 
 
 [project.urls]
-Repository = "https://github.com/zouharvi/differentiable-chrf"
-Issues = "https://github.com/zouharvi/differentiable-chrf/issues"
+Repository = "https://github.com/zouharvi/soft-chrf"
+Issues = "https://github.com/zouharvi/soft-chrf/issues"
 
 [tool.setuptools]
-packages = ["differentiable_chrf"]
+packages = ["soft_chrf"]
 
 [build-system]
 requires = ["setuptools>=61.0", "wheel"]
