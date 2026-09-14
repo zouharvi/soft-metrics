@@ -1,0 +1,175 @@
+# %%
+
+import torch
+
+def soft_chrf_match(
+    hyp: torch.Tensor, # (len_h, Sigma)
+    ref: torch.Tensor, # (len_r, Sigma)
+    n: int,
+    clipped: bool,
+) -> torch.Tensor:
+    """
+    Differentiable match computation
+    """
+    
+    len_r, _ = ref.shape
+    len_h, _ = hyp.shape
+    
+    if len_h < n or len_r < n:
+        return torch.tensor(0.0)
+
+    # compute character-level match probabilities between all pairs of positions.
+    # char_matches[i, j] = probability that hyp[i] and ref[j] are the same character
+    char_matches = hyp @ ref.T  # (len_h, len_r)
+    
+    # compute n-gram match probabilities.
+    # multiply the character match probabilities over the n-gram length
+    ngram_matches = torch.ones(len_h - n + 1, len_r - n + 1)
+    # ngram_matches[i, j] = probability of exact match between hyp[i:i+n] and ref[j:j+n]
+    for k in range(n):
+        ngram_matches = ngram_matches * char_matches[k : k + len_h - n + 1, k : k + len_r - n + 1]
+
+    if clipped:
+        raise NotImplementedError()
+    else:
+        # compute total matches.
+        # in a simple unclipped approximation, we just sum all match probabilities.
+        return ngram_matches.sum()
+
+def soft_chrf_precision(
+    hyp: torch.Tensor, # (len_h, Sigma)
+    ref: torch.Tensor, # (len_r, Sigma)
+    n: int,
+    clipped: bool,
+) -> torch.Tensor:
+    if hyp.shape[0] < n:
+        return torch.tensor(0.0)
+    # matches / number of possible n-grams in the hypothesis.
+    return soft_chrf_match(hyp, ref, n=n, clipped=clipped) / (hyp.shape[0] - n + 1)
+
+def soft_chrf_recall(
+    hyp: torch.Tensor, # (len_h, Sigma)
+    ref: torch.Tensor, # (len_r, Sigma)
+    n: int,
+    clipped: bool,
+) -> torch.Tensor:
+    if ref.shape[0] < n:
+        return torch.tensor(0.0)
+    # matches / number of possible n-grams in the reference.
+    return soft_chrf_match(hyp, ref, n=n, clipped=clipped) / (ref.shape[0] - n + 1)
+
+
+def soft_chrf(
+    hyp: torch.Tensor, # (len_h, Sigma)
+    ref: torch.Tensor, # (len_r, Sigma)
+    N: int = 6,
+    beta: float = 2.0,
+    clipped: bool = False,
+) -> torch.Tensor:
+    """
+    Differentiable chrF computation.
+    """
+    precisions_sum = torch.tensor(0.0)
+    recalls_sum = torch.tensor(0.0)
+    
+    for n in range(1, N + 1):
+        precisions_sum += soft_chrf_precision(hyp, ref, n=n, clipped=clipped)
+        recalls_sum += soft_chrf_recall(hyp, ref, n=n, clipped=clipped)
+
+    avg_precision = precisions_sum / N
+    avg_recall = recalls_sum / N
+
+    # compute F-score
+    f_score = (1 + beta**2) * (avg_precision * avg_recall) / (beta**2 * avg_precision + avg_recall + 1e-8)
+    
+    return f_score
+
+def hard_chrf_match(
+    hyp: str,
+    ref: str,
+    n: int,
+    clipped: bool,
+) -> float:
+    from collections import Counter
+
+    if len(hyp) < n or len(ref) < n:
+        return 0.0
+
+    # generate n-grams for reference and hypothesis
+    ref_ngrams = [ref[i:i+n] for i in range(len(ref) - n + 1)]
+    hyp_ngrams = [hyp[i:i+n] for i in range(len(hyp) - n + 1)]
+
+    # count n-grams
+    ref_counts = Counter(ref_ngrams)
+    hyp_counts = Counter(hyp_ngrams)
+
+    if clipped:
+        return sum(min(ref_counts[ng], hyp_counts[ng]) for ng in hyp_counts)
+    else:
+        return sum(hyp_counts[ng] * ref_counts[ng] for ng in hyp_counts)
+
+def hard_chrf_precision(
+    hyp: str,
+    ref: str,
+    n: int,
+    clipped: bool,
+) -> float:
+    """
+    Compute standard chrF precision for a specific n-gram length `n`.
+    """
+    if len(hyp) < n:
+        return 0.0
+
+    return hard_chrf_match(hyp, ref, n=n, clipped=clipped) / (len(hyp) - n + 1)
+
+def hard_chrf_recall(
+    hyp: str,
+    ref: str,
+    n: int,
+    clipped: bool,
+) -> float:
+    """
+    Compute standard chrF recall for a specific n-gram length `n`.
+    """
+
+    if len(ref) < n:
+        return 0.0
+
+    return hard_chrf_match(hyp, ref, n=n, clipped=clipped) / (len(ref) - n + 1)
+
+def hard_chrf(
+    hyp: str,
+    ref: str,
+    N: int = 6,
+    beta: float = 2.0,
+    clipped: bool = False,
+):
+    """
+    Compute standard chrF score for a specific n-gram length `n`.
+    """
+
+    precisions_sum = 0.0
+    recalls_sum = 0.0
+    
+    for n in range(1, N + 1):
+        precisions_sum += hard_chrf_precision(hyp, ref, n=n, clipped=clipped)
+        recalls_sum += hard_chrf_recall(hyp, ref, n=n, clipped=clipped)
+
+    avg_precision = precisions_sum / N
+    avg_recall = recalls_sum / N
+
+    # compute F-score
+    f_score = (1 + beta**2) * (avg_precision * avg_recall) / (beta**2 * avg_precision + avg_recall + 1e-8)
+    
+    return f_score
+
+# %%
+
+print(soft_chrf(
+    # abb
+    hyp=torch.tensor([[1.0, 0.0], [0.0, 1.0], [0.0, 1.0]]),
+    # aab
+    ref=torch.tensor([[1.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
+).item())
+
+print(hard_chrf("abb", "aab", clipped=False))
