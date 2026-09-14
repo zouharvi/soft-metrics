@@ -1,5 +1,6 @@
 import statistics
 from typing import NamedTuple
+import torch
 
 class Item(NamedTuple):
     ref: str
@@ -14,6 +15,7 @@ def get_data_raw() -> list[Item]:
     import glob
     import json
 
+    # TODO: change to some more standard texts
     with contextlib.chdir(os.path.dirname(__file__)+"/.."):
         os.makedirs("data", exist_ok=True)
         if not os.path.exists("data/wmt26-pearmut.json"):
@@ -76,3 +78,18 @@ def evaluate_ordering(basic_chrf: list[list[float]], diff_chrf: list[list[float]
         corrs.append(corr)
 
     return statistics.mean(corrs)
+
+
+def str_to_onehot_tensor(
+    x: str
+) -> torch.Tensor:
+    """
+    Convert a string to a one-hot tensor based on the observed Sigma.
+    """
+
+    Sigma = set(x)
+    tensor = torch.zeros((len(x), len(Sigma)))
+    Sigma_to_i = {c: i for i, c in enumerate(Sigma)}
+    for i, c in enumerate(x):
+        tensor[i, Sigma_to_i[c]] = 1.0
+    return tensor
