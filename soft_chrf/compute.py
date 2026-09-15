@@ -191,11 +191,14 @@ def hard_chrf_dist_expected(
     hyp: torch.Tensor,
     ref: torch.Tensor,
     samples: int = 100,
+    N: int = 6,
+    beta: float = 2.0,
+    clipped: bool = False,
 ) -> float:
     assert samples > 0
     chrfs = []
     for _ in range(samples):
         hyp_str = sample_str_distribution(hyp)
         ref_str = sample_str_distribution(ref)
-        chrfs.append(hard_chrf(hyp_str, ref_str, clipped=False))
+        chrfs.append(hard_chrf(hyp_str, ref_str, N=N, beta=beta, clipped=clipped))
     return statistics.mean(chrfs)
