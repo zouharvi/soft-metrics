@@ -30,11 +30,23 @@ def soft_chrf_match(
         ngram_matches = ngram_matches * char_matches[k : k + len_h - n + 1, k : k + len_r - n + 1]
 
     if clipped:
-        # a super simple approximation for clipping:
-        # cap the total matches any single hypothesis or reference n-gram position can claim to 1.0
-        hyp_matches = ngram_matches.sum(dim=1).clamp(max=1.0).sum()
-        ref_matches = ngram_matches.sum(dim=0).clamp(max=1.0).sum()
-        return torch.min(hyp_matches, ref_matches)
+        # # old heuristics that normalizes at most 1.0 from hyp or ref side
+        # hyp_matches = ngram_matches.sum(dim=1).clamp(max=1.0).sum()
+        # ref_matches = ngram_matches.sum(dim=0).clamp(max=1.0).sum()
+        # return torch.min(hyp_matches, ref_matches)
+        
+        # we need the count of each hypothesis n-gram within the hypothesis itself (C_h)
+        hyp_char_matches = hyp @ hyp.T
+        hyp_ngram_matches = torch.ones(len_h - n + 1, len_h - n + 1, device=hyp.device)
+        for k in range(n):
+            hyp_ngram_matches = hyp_ngram_matches * hyp_char_matches[k : k + len_h - n + 1, k : k + len_h - n + 1]
+            
+        c_h = hyp_ngram_matches.sum(dim=1)  # Expected count in hyp for each hyp position
+        c_r = ngram_matches.sum(dim=1)      # Expected count in ref for each hyp position
+        
+        # each position's contribution is C_r / max(C_h, C_r).
+        # summing this over all hypothesis positions gives the exact clipped matches.
+        return (c_r / torch.maximum(c_h, c_r).clamp(min=1e-8)).sum()
     else:
         # compute total matches.
         # in a simple unclipped approximation, we just sum all match probabilities.

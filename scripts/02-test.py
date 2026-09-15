@@ -30,7 +30,7 @@ soft_chrf_vals = []
 soft_chrf_clipped_vals = []
 hard_chrf_vals = []
 hard_chrf_clipped_vals = []
-for item in data[:100]:
+for item in data[:10]:
     for tgt in item.tgts:
         # need "joint" Sigma, so one-hot together
         hypref = str_to_onehot_tensor(tgt+item.ref)
@@ -52,8 +52,24 @@ plt.scatter(
     marker=".",
 )
 # plot linear line from 0 to 1
-plt.plot([0, 1], [0, 1], color="black", linestyle="-", linewidth=1)
+# plt.plot([0, 1], [0, 1], color="black", linestyle="-", linewidth=1)
 plt.gca().spines[["top", "right"]].set_visible(False)
 plt.xlabel("hard chrF (clipped)")
 plt.ylabel("soft chrF (clipped)")
 plt.show()
+
+# %%
+
+# worst case scenario
+
+from soft_chrf.utils import str_to_onehot_tensor, get_data_raw
+
+hyp = "a" * 1000 + "b" * 6
+ref = "a" * 6 + "b" * 1000
+hypref = str_to_onehot_tensor(hyp+ref)
+hyp_tensor = hypref[:len(hyp)]
+ref_tensor = hypref[len(hyp):]
+print(soft_chrf(hyp_tensor, ref_tensor, clipped=False).item())
+print(soft_chrf(hyp_tensor, ref_tensor, clipped=True).item())
+print(hard_chrf(hyp, ref, clipped=False))
+print(hard_chrf(hyp, ref, clipped=True))
