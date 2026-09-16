@@ -1,5 +1,7 @@
+# added by zouharvi
 data/
 typst/
+computed/
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
