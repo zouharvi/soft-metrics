@@ -4,7 +4,7 @@ import torch
 
 class Item(NamedTuple):
     ref: str
-    tgts: list[str]
+    hyps: list[str]
      
 
 def get_data_raw() -> list[Item]:
@@ -36,14 +36,14 @@ def get_data_raw() -> list[Item]:
                 
             data_items = []
             for item in [item for doc in data for item in doc]:
-                tgts = item["tgt"]
-                if "Human (from scratch)" in tgts:
-                    ref = tgts.pop("Human (from scratch)")
-                elif "Human (postediting)" in tgts:
-                    ref = tgts.pop("Human (postediting)")
+                hyps = item["tgt"]
+                if "Human (from scratch)" in hyps:
+                    ref = hyps.pop("Human (from scratch)")
+                elif "Human (postediting)" in hyps:
+                    ref = hyps.pop("Human (postediting)")
                 else:
                     continue
-                data_items.append(Item(ref=ref, tgts=list(tgts.values())))
+                data_items.append(Item(ref=ref, hyps=list(hyps.values())))
 
             with open("data/wmt26-pearmut.json", "w") as f:
                 json.dump([item._asdict() for item in data_items], f, indent=2, ensure_ascii=False)

@@ -1,5 +1,5 @@
 # %%
-from soft_chrf.compute import soft_chrf, hard_chrf, hard_chrf_dist_expected
+from soft_chrf.compute import soft_chrf, hard_chrf, hard_chrf_expected
 import torch
 
 print(soft_chrf(
@@ -16,7 +16,7 @@ print(hard_chrf("abb", "aab", clipped=False))
 
 hyp = torch.tensor([[1.0, 0.0], [0.0, 1.0], [0.3, 0.7], [0.0, 1.0]])
 ref = torch.tensor([[1.0, 0.0], [0.0, 1.0], [0.0, 1.0], [0.0, 1.0]])
-print(hard_chrf_dist_expected(hyp, ref, samples=1000))
+print(hard_chrf_expected(hyp, ref, samples=1000))
 print(soft_chrf(hyp, ref).item())
 
 
@@ -31,15 +31,15 @@ soft_chrf_clipped_vals = []
 hard_chrf_vals = []
 hard_chrf_clipped_vals = []
 for item in data[:10]:
-    for tgt in item.tgts:
+    for hyp in item.hyps:
         # need "joint" Sigma, so one-hot together
-        hypref = str_to_onehot_tensor(tgt+item.ref)
-        hyp_tensor = hypref[:len(tgt)]
-        ref_tensor = hypref[len(tgt):]
+        hypref = str_to_onehot_tensor(hyp+item.ref)
+        hyp_tensor = hypref[:len(hyp)]
+        ref_tensor = hypref[len(hyp):]
         soft_chrf_vals.append(soft_chrf(hyp_tensor, ref_tensor, clipped=False).item())
         soft_chrf_clipped_vals.append(soft_chrf(hyp_tensor, ref_tensor, clipped=True).item())
-        hard_chrf_vals.append(hard_chrf(tgt, item.ref, clipped=False))
-        hard_chrf_clipped_vals.append(hard_chrf(tgt, item.ref, clipped=True))    
+        hard_chrf_vals.append(hard_chrf(hyp, item.ref, clipped=False))
+        hard_chrf_clipped_vals.append(hard_chrf(hyp, item.ref, clipped=True))    
 
 import matplotlib.pyplot as plt
 plt.rcParams["font.family"] = "serif"
@@ -60,19 +60,17 @@ plt.show()
 
 # %%
 
-# worst case scenario
-
 from soft_chrf.utils import str_to_onehot_tensor, get_data_raw
+from soft_chrf.compute import soft_chrf, hard_chrf, hard_chrf_expected
 
 hyp = "a" * 1000 + "b" * 6
 ref = "a" * 6 + "b" * 1000
 hypref = str_to_onehot_tensor(hyp+ref)
 hyp_tensor = hypref[:len(hyp)]
 ref_tensor = hypref[len(hyp):]
-print(soft_chrf(hyp_tensor, ref_tensor, clipped=False).item())
 print(soft_chrf(hyp_tensor, ref_tensor, clipped=True).item())
-print(hard_chrf(hyp, ref, clipped=False))
 print(hard_chrf(hyp, ref, clipped=True))
+print(hard_chrf_expected(hyp_tensor, ref_tensor, samples=100, clipped=True))
 
 # %%
 
@@ -93,7 +91,7 @@ print("Soft ChrF:", soft_chrf(hyp_uniform, ref_uniform, clipped=True).item())
 
 # The true expectation samples random strings. Because the space is large (26^50),
 # the chance of random strings matching is tiny, so the true expected ChrF is very close to 0!
-print("Expected Hard ChrF:", hard_chrf_dist_expected(hyp_uniform, ref_uniform, samples=100))
+print("Hard ChrF:", hard_chrf_expected(hyp_uniform, ref_uniform, samples=100))
 
 # %%
 
@@ -114,7 +112,7 @@ hyp_det[:, 0] = 1.0 / L_det # P('a') = 1/L at all positions
 hyp_det[:, 1:] = (1.0 - 1.0 / L_det) / (V_det - 1)
 
 print("Soft ChrF:", soft_chrf(hyp_det, ref_det, clipped=True, N=1).item())
-print("Hard ChrF:", hard_chrf_dist_expected(hyp_det, ref_det, samples=1000, clipped=True))
+print("Hard ChrF:", hard_chrf_expected(hyp_det, ref_det, samples=1000, clipped=True))
 
 # %%
 
@@ -136,7 +134,7 @@ for h_len in [10, 50, 100, 200]:
             hyp = torch.rand(h_len, vocab_size)
             hyp = hyp / hyp.sum(dim=1, keepdim=True)
             soft_chrf_vals_local.append(soft_chrf(hyp, ref, clipped=True).item())
-            hard_chrf_vals_local.append(hard_chrf_dist_expected(hyp, ref, samples=1000, clipped=True))
+            hard_chrf_vals_local.append(hard_chrf_expected(hyp, ref, samples=1000, clipped=True))
         worst_diff.append(max([
             abs(a - b) for a, b in zip(soft_chrf_vals_local, hard_chrf_vals_local)
         ]))

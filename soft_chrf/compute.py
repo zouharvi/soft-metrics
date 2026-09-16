@@ -45,8 +45,14 @@ def soft_chrf_match(
         c_r = ngram_matches.sum(dim=1)      # Expected count in ref for each hyp position
         
         # each position's contribution is C_r / max(C_h, C_r).
-        # summing this over all hypothesis positions gives the exact clipped matches.
-        return (c_r / torch.maximum(c_h, c_r).clamp(min=1e-8)).sum()
+        # summing this over all hypothesis positions gives the raw clipped matches.
+        raw_match = (c_r / torch.maximum(c_h, c_r).clamp(min=1e-8)).sum()
+        
+        # a clipped match must not exceed the unclipped sum, 
+        # nor the total possible n-grams in the hypothesis or reference.
+        unclipped_match = ngram_matches.sum()
+        max_possible = min(len_h - n + 1, len_r - n + 1)
+        return torch.clamp(raw_match, max=torch.min(unclipped_match, torch.tensor(max_possible, dtype=raw_match.dtype, device=raw_match.device)))
     else:
         # compute total matches.
         # in a simple unclipped approximation, we just sum all match probabilities.
@@ -187,7 +193,7 @@ def sample_str_distribution(
         for i in  torch.multinomial(x, num_samples=1).squeeze(-1)
     ])
 
-def hard_chrf_dist_expected(
+def hard_chrf_expected(
     hyp: torch.Tensor,
     ref: torch.Tensor,
     samples: int = 100,
