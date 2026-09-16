@@ -86,7 +86,7 @@ def soft_chrf(
     ref: torch.Tensor, # (len_r, Sigma)
     N: int = 6,
     beta: float = 2.0,
-    clipped: bool = False,
+    clipped: bool = True,
 ) -> torch.Tensor:
     """
     Differentiable chrF computation.
@@ -163,7 +163,7 @@ def hard_chrf(
     ref: str,
     N: int = 6,
     beta: float = 2.0,
-    clipped: bool = False,
+    clipped: bool = True,
 ):
     """
     Compute standard chrF score for a specific n-gram length `n`.
@@ -199,7 +199,7 @@ def hard_chrf_expected(
     samples: int = 100,
     N: int = 6,
     beta: float = 2.0,
-    clipped: bool = False,
+    clipped: bool = True,
 ) -> float:
     assert samples > 0
     chrfs = []
