@@ -81,10 +81,6 @@ def marginalize_token_distributions_over_paths(
     """
     if probabilities.ndim != 2:
         raise ValueError("probabilities must have shape (L, vocabulary_size)")
-    if not torch.is_floating_point(probabilities):
-        raise TypeError("probabilities must be a floating-point tensor")
-    if isinstance(character_vocab_size, bool) or character_vocab_size < 1:
-        raise ValueError("character_vocab_size must be a positive integer")
 
     vocabulary_size = probabilities.shape[1]
     try:
@@ -92,26 +88,15 @@ def marginalize_token_distributions_over_paths(
     except (KeyError, IndexError, TypeError) as error:
         raise ValueError("token_to_char_ids must define every token ID") from error
 
-    if any(
-        char_id < 0 or char_id >= character_vocab_size
-        for token in token_characters
-        for char_id in token
-    ):
-        raise ValueError("token_to_char_ids contains a character outside the vocabulary")
-
+   
     results: list[torch.Tensor] = []
     for path in sampled_paths:
         if path.ndim != 1 or path.dtype != torch.long:
             raise ValueError("every sampled path must be a one-dimensional long tensor")
-        if path.shape[0] > probabilities.shape[0]:
-            raise ValueError("a sampled path is longer than probabilities")
 
         character_rows: list[torch.Tensor] = []
         observed_characters: list[int] = []
         for position, sampled_token in enumerate(path.tolist()):
-            if not 0 <= sampled_token < vocabulary_size:
-                raise ValueError("sampled path contains a token outside the vocabulary")
-
             history: tuple[int, ...] = ()
             for observed_character in token_characters[sampled_token]:
                 per_character: list[torch.Tensor] = []
@@ -162,7 +147,7 @@ def marginalize_token_distributions_over_paths(
                 .gather(1, path.to(device=probabilities.device).unsqueeze(1))
                 .double().log().sum()
             )
-            print(character_log_probability,token_log_probability)
+
             if not torch.isclose(
                 character_log_probability, token_log_probability, rtol=1e-5, atol=1e-6
             ):
