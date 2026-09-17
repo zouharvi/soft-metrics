@@ -107,6 +107,7 @@ def marginalize_token_distributions_over_paths(
             raise ValueError("a sampled path is longer than probabilities")
 
         character_rows: list[torch.Tensor] = []
+        observed_characters: list[int] = []
         for position, sampled_token in enumerate(path.tolist()):
             if not 0 <= sampled_token < vocabulary_size:
                 raise ValueError("sampled path contains a token outside the vocabulary")
@@ -140,13 +141,35 @@ def marginalize_token_distributions_over_paths(
                         "sampled token prefix has zero mass in its token distribution"
                     )
                 character_rows.append(character_distribution / mass)
+                observed_characters.append(observed_character)
                 history += (observed_character,)
 
-        results.append(
+        lattice = (
             torch.stack(character_rows)
             if character_rows
             else probabilities.new_zeros((0, character_vocab_size))
         )
+        #sanity check: tokens sequence probability of the current path matches it corresponding character sequence probability
+        with torch.no_grad():
+            character_indices = torch.tensor(
+                observed_characters, dtype=torch.long, device=probabilities.device
+            ).unsqueeze(1)
+            character_log_probability = (
+                lattice.gather(1, character_indices).double().log().sum()
+            )
+            token_log_probability = (
+                probabilities[:path.shape[0]]
+                .gather(1, path.to(device=probabilities.device).unsqueeze(1))
+                .double().log().sum()
+            )
+            print(character_log_probability,token_log_probability)
+            if not torch.isclose(
+                character_log_probability, token_log_probability, rtol=1e-5, atol=1e-6
+            ):
+                raise AssertionError(
+                    "character sequence probability does not match token sequence probability"
+                )
+        results.append(lattice)
 
     return results
 
