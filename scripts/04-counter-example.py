@@ -1,6 +1,9 @@
-import torch
 import argparse
-from soft_metrics.compute import soft_chrf, hard_chrf_expected
+
+import torch
+
+from soft_metrics.compute import hard_chrf_expected, soft_chrf
+
 
 def main():
     parser = argparse.ArgumentParser(description="Worst-case scenarios for soft-chrf vs hard-chrf")
@@ -41,7 +44,7 @@ def main():
     hyp[:, 1:] = (1.0 - p) / (V_det - 1)
     
     soft = soft_chrf(hyp, ref, clipped=True, N=1, beta=args.beta).item()
-    print(f"\nEvaluating...")
+    print("\nEvaluating...")
     print(f"Soft ChrF: {soft:.4f}")
     
     # We reduce samples for hard_chrf if L is large to save time

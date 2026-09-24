@@ -1,14 +1,16 @@
-import torch
+import os
+import random
+import statistics
+
 import matplotlib.pyplot as plt
 import scipy.stats
-import statistics
-import random
-import os
+import torch
 
 os.chdir(os.path.dirname(os.path.abspath(__file__)) + "/..")
 
-from soft_metrics.utils import str_to_onehot_tensor, get_data_raw
-from soft_metrics.compute import soft_chrf, hard_chrf, hard_chrf_expected
+from soft_metrics.compute import hard_chrf_expected, soft_chrf
+from soft_metrics.utils import get_data_raw, str_to_onehot_tensor
+
 plt.rcParams["font.family"] = "serif"
 
 

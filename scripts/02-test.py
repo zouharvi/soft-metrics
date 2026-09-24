@@ -1,6 +1,7 @@
 # %%
-from soft_metrics.compute import soft_chrf, hard_chrf, hard_chrf_expected
 import torch
+
+from soft_metrics.compute import hard_chrf, hard_chrf_expected, soft_chrf
 
 print(soft_chrf(
     # abb
@@ -22,7 +23,7 @@ print(soft_chrf(hyp, ref).item())
 
 # %%
 
-from soft_metrics.utils import str_to_onehot_tensor, get_data_raw
+from soft_metrics.utils import get_data_raw, str_to_onehot_tensor
 
 data = get_data_raw()
 
@@ -42,6 +43,7 @@ for item in data[:10]:
         hard_chrf_clipped_vals.append(hard_chrf(hyp, item.ref, clipped=True))    
 
 import matplotlib.pyplot as plt
+
 plt.rcParams["font.family"] = "serif"
 
 plt.scatter(
@@ -60,8 +62,8 @@ plt.show()
 
 # %%
 
-from soft_metrics.utils import str_to_onehot_tensor, get_data_raw
-from soft_metrics.compute import soft_chrf, hard_chrf, hard_chrf_expected
+from soft_metrics.compute import hard_chrf, hard_chrf_expected, soft_chrf
+from soft_metrics.utils import get_data_raw, str_to_onehot_tensor
 
 hyp = "a" * 1000 + "b" * 6
 ref = "a" * 6 + "b" * 1000

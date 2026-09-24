@@ -1,6 +1,8 @@
-import statistics
-import torch
 import collections
+import statistics
+
+import torch
+
 
 def soft_chrf_match(
     hyp: torch.Tensor, # (len_h, Sigma)
