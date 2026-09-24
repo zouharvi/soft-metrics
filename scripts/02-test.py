@@ -1,5 +1,5 @@
 # %%
-from soft_chrf.compute import soft_chrf, hard_chrf, hard_chrf_expected
+from soft_metrics.compute import soft_chrf, hard_chrf, hard_chrf_expected
 import torch
 
 print(soft_chrf(
@@ -22,7 +22,7 @@ print(soft_chrf(hyp, ref).item())
 
 # %%
 
-from soft_chrf.utils import str_to_onehot_tensor, get_data_raw
+from soft_metrics.utils import str_to_onehot_tensor, get_data_raw
 
 data = get_data_raw()
 
@@ -60,8 +60,8 @@ plt.show()
 
 # %%
 
-from soft_chrf.utils import str_to_onehot_tensor, get_data_raw
-from soft_chrf.compute import soft_chrf, hard_chrf, hard_chrf_expected
+from soft_metrics.utils import str_to_onehot_tensor, get_data_raw
+from soft_metrics.compute import soft_chrf, hard_chrf, hard_chrf_expected
 
 hyp = "a" * 1000 + "b" * 6
 ref = "a" * 6 + "b" * 1000

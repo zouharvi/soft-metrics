@@ -1,1 +1,1 @@
-# differentiable-chrf
+# soft-metrics

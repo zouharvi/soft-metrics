@@ -1,7 +1,6 @@
 import torch
 import argparse
-import sys
-from soft_chrf.compute import soft_chrf, hard_chrf_expected
+from soft_metrics.compute import soft_chrf, hard_chrf_expected
 
 def main():
     parser = argparse.ArgumentParser(description="Worst-case scenarios for soft-chrf vs hard-chrf")

@@ -7,8 +7,8 @@ import os
 
 os.chdir(os.path.dirname(os.path.abspath(__file__)) + "/..")
 
-from soft_chrf.utils import str_to_onehot_tensor, get_data_raw
-from soft_chrf.compute import soft_chrf, hard_chrf, hard_chrf_expected
+from soft_metrics.utils import str_to_onehot_tensor, get_data_raw
+from soft_metrics.compute import soft_chrf, hard_chrf, hard_chrf_expected
 plt.rcParams["font.family"] = "serif"
 
 

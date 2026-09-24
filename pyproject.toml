@@ -1,5 +1,5 @@
 [project]
-name = "soft-chrf"
+name = "soft-metrics"
 version = "0.0.0"
 license = { text = "MIT" }
 requires-python = ">=3.12"
@@ -17,11 +17,11 @@ dependencies = [
 
 
 [project.urls]
-Repository = "https://github.com/zouharvi/soft-chrf"
-Issues = "https://github.com/zouharvi/soft-chrf/issues"
+Repository = "https://github.com/zouharvi/soft-metrics"
+Issues = "https://github.com/zouharvi/soft-metrics/issues"
 
 [tool.setuptools]
-packages = ["soft_chrf"]
+packages = ["soft_metrics"]
 
 [build-system]
 requires = ["setuptools>=61.0", "wheel"]
