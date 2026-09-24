@@ -1,8 +1,6 @@
 import statistics
 from typing import NamedTuple
-
 import torch
-
 
 class Item(NamedTuple):
     ref: str
@@ -10,13 +8,12 @@ class Item(NamedTuple):
      
 
 def get_data_raw() -> list[Item]:
+    import os
+    import requests
     import contextlib
+    import zipfile
     import glob
     import json
-    import os
-    import zipfile
-
-    import requests
 
     # TODO: change to some more standard texts
     with contextlib.chdir(os.path.dirname(__file__)+"/.."):
