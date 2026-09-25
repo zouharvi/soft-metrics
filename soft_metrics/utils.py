@@ -46,7 +46,8 @@ def get_data_raw() -> list[Item]:
                     ref = hyps.pop("Human (postediting)")
                 else:
                     continue
-                data_items.append(Item(ref=ref, hyps=list(set(hyps.values()))))
+                hyps = list({x.strip() for x in hyps.values() if x.strip()})
+                data_items.append(Item(ref=ref, hyps=hyps))
 
             with open("data/wmt26-pearmut.json", "w") as f:
                 json.dump([item._asdict() for item in data_items], f, indent=2, ensure_ascii=False)

@@ -2,7 +2,7 @@ import argparse
 
 import torch
 
-from soft_metrics.compute import hard_chrf_expected, soft_chrf
+from soft_metrics.compute import hard_chrf_expected, soft_bleu
 
 
 def main():
@@ -43,7 +43,7 @@ def main():
     hyp[:, 0] = p
     hyp[:, 1:] = (1.0 - p) / (V_det - 1)
     
-    soft = soft_chrf(hyp, ref, clipped=True, N=1, beta=args.beta).item()
+    soft = soft_bleu(hyp, ref, clipped=True, N=1, beta=args.beta).item()
     print("\nEvaluating...")
     print(f"Soft ChrF: {soft:.4f}")
     

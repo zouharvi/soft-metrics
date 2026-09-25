@@ -96,8 +96,8 @@ def soft_chrf(
     """
     Differentiable chrF computation.
     """
-    precisions_sum = torch.tensor(0.0)
-    recalls_sum = torch.tensor(0.0)
+    precisions_sum = torch.tensor(0.0, device=hyp.device, dtype=hyp.dtype)
+    recalls_sum = torch.tensor(0.0, device=hyp.device, dtype=hyp.dtype)
     
     for n in range(1, N + 1):
         precisions_sum += soft_precision(hyp, ref, n=n, clipped=clipped)
@@ -122,8 +122,8 @@ def hard_match(
         return 0.0
 
     # generate n-grams for reference and hypothesis
-    ref_ngrams = [ref[i:i+n] for i in range(len(ref) - n + 1)]
-    hyp_ngrams = [hyp[i:i+n] for i in range(len(hyp) - n + 1)]
+    ref_ngrams = [tuple(ref[i:i+n]) for i in range(len(ref) - n + 1)]
+    hyp_ngrams = [tuple(hyp[i:i+n]) for i in range(len(hyp) - n + 1)]
 
     # count n-grams
     ref_counts = collections.Counter(ref_ngrams)
@@ -224,7 +224,9 @@ def hard_chrf_expected(
     return hard_metric_expected(
         hyp, ref, hard_chrf,
         samples=samples,
-        N=N, beta=beta, clipped=clipped
+        N=N,
+        beta=beta,
+        clipped=clipped,
     )
 
 def hard_bleu_expected(
@@ -240,7 +242,9 @@ def hard_bleu_expected(
     return hard_metric_expected(
         hyp, ref, hard_bleu,
         samples=samples,
-        N=N, clipped=clipped
+        tokenize=False,  # already "tokenized"
+        N=N,
+        clipped=clipped,
     )
 
 
@@ -257,7 +261,9 @@ def hard_rouge_expected(
     return hard_metric_expected(
         hyp, ref, hard_rouge,
         samples=samples,
-        n=n, clipped=clipped
+        tokenize=False,  # already "tokenized"
+        n=n,
+        clipped=clipped,
     )
 
 
@@ -266,8 +272,12 @@ def hard_rouge(
     ref: str,
     n: int = 1,
     clipped: bool = True,
+    tokenize: bool = True,
 ) -> float:
-    return hard_recall(utils.tokenize(hyp), utils.tokenize(ref), n=n, clipped=clipped)
+    if tokenize:
+        hyp = utils.tokenize(hyp) # type: ignore
+        ref = utils.tokenize(ref) # type: ignore
+    return hard_recall(hyp, ref, n=n, clipped=clipped)
 
 
 def soft_rouge(
@@ -284,21 +294,42 @@ def hard_bleu(
     ref: str,
     N: int = 4,
     clipped: bool = True,
+    tokenize: bool = True,
 ) -> float:
-    hyp_tok = utils.tokenize(hyp)
-    ref_tok = utils.tokenize(ref)
-    if len(hyp_tok) == 0:
+    if tokenize:
+        hyp = utils.tokenize(hyp) # type: ignore
+        ref = utils.tokenize(ref) # type: ignore
+    len_h = len(hyp)
+    len_r = len(ref)
+    
+    if len_h == 0 or len_r == 0:
         return 0.0
-    brevity = 1.0 if len(hyp_tok) > len(ref_tok) else math.exp(1 - len(ref_tok) / len(hyp_tok))
+        
+    brevity = 1.0 if len_h > len_r else math.exp(1 - len_r / len_h)
 
     log_precisions_sum = 0.0
+    smooth_value = 1.0
     for n in range(1, N + 1):
-        prec = hard_precision(hyp_tok, ref_tok, n=n, clipped=clipped)
+        total_ngrams = len_h - n + 1
+        if total_ngrams <= 0:
+            break
+            
+        prec = hard_precision(hyp, ref, n=n, clipped=clipped)
+        
         if prec == 0.0:
-            return 0.0
+            if n == 1:
+                return 0.0
+            smooth_value *= 0.5
+            prec = smooth_value / total_ngrams
+            
         log_precisions_sum += math.log(prec)
 
-    return brevity * math.exp(log_precisions_sum / N)
+    # Use effective order (divide by the number of orders actually computed)
+    effective_n = min(N, len_h, len_r)
+    if effective_n == 0:
+        return 0.0
+        
+    return brevity * math.exp(log_precisions_sum / effective_n)
 
 
 def soft_bleu(
@@ -310,14 +341,32 @@ def soft_bleu(
     len_h = hyp.shape[0]
     len_r = ref.shape[0]
 
-    if len_h == 0:
+    if len_h == 0 or len_r == 0:
         return torch.tensor(0.0, device=hyp.device)
 
     brevity = 1.0 if len_h > len_r else math.exp(1 - len_r / len_h)
 
     log_precisions_sum = torch.tensor(0.0, device=hyp.device)
+    smooth_value = 1.0
     for n in range(1, N + 1):
+        total_ngrams = len_h - n + 1
+        if total_ngrams <= 0:
+            break
+            
         prec = soft_precision(hyp, ref, n=n, clipped=clipped)
-        log_precisions_sum += torch.log(prec + 1e-8)
+        
+        # apply smoothing softly: if prec is very small, fallback to smooth_value / total_ngrams
+        if n == 1:
+            log_precisions_sum += torch.log(prec + 1e-8)
+        else:
+            if prec.item() <= 1e-8:
+                smooth_value *= 0.5
+            smoothed_prec = smooth_value / total_ngrams
+            # We use max to smoothly fallback when precision is exactly 0
+            log_precisions_sum += torch.log(torch.clamp(prec, min=smoothed_prec))
 
-    return brevity * torch.exp(log_precisions_sum / N)
+    effective_n = min(N, len_h, len_r)
+    if effective_n == 0:
+        return torch.tensor(0.0, device=hyp.device)
+        
+    return brevity * torch.exp(log_precisions_sum / effective_n)
