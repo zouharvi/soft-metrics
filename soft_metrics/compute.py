@@ -4,9 +4,9 @@ import statistics
 import torch
 
 
-def soft_chrf_match(
-    hyp: torch.Tensor, # (len_h, Sigma)
-    ref: torch.Tensor, # (len_r, Sigma)
+def soft_match(
+    hyp: torch.Tensor, # (len_h, Sigma/Vocab)
+    ref: torch.Tensor, # (len_r, Sigma/Vocab)
     n: int,
     clipped: bool,
 ) -> torch.Tensor:
@@ -60,32 +60,33 @@ def soft_chrf_match(
         # in a simple unclipped approximation, we just sum all match probabilities.
         return ngram_matches.sum()
 
-def soft_chrf_precision(
-    hyp: torch.Tensor, # (len_h, Sigma)
-    ref: torch.Tensor, # (len_r, Sigma)
+def soft_precision(
+    hyp: torch.Tensor, # (len_h, Sigma/Vocab)
+    ref: torch.Tensor, # (len_r, Sigma/Vocab)
     n: int,
     clipped: bool,
 ) -> torch.Tensor:
     if hyp.shape[0] < n:
         return torch.tensor(0.0)
     # matches / number of possible n-grams in the hypothesis.
-    return soft_chrf_match(hyp, ref, n=n, clipped=clipped) / (hyp.shape[0] - n + 1)
+    return soft_match(hyp, ref, n=n, clipped=clipped) / (hyp.shape[0] - n + 1)
 
-def soft_chrf_recall(
-    hyp: torch.Tensor, # (len_h, Sigma)
-    ref: torch.Tensor, # (len_r, Sigma)
+
+def soft_recall(
+    hyp: torch.Tensor, # (len_h, Sigma/Vocab)
+    ref: torch.Tensor, # (len_r, Sigma/Vocab)
     n: int,
     clipped: bool,
 ) -> torch.Tensor:
     if ref.shape[0] < n:
         return torch.tensor(0.0)
     # matches / number of possible n-grams in the reference.
-    return soft_chrf_match(hyp, ref, n=n, clipped=clipped) / (ref.shape[0] - n + 1)
+    return soft_match(hyp, ref, n=n, clipped=clipped) / (ref.shape[0] - n + 1)
 
 
 def soft_chrf(
-    hyp: torch.Tensor, # (len_h, Sigma)
-    ref: torch.Tensor, # (len_r, Sigma)
+    hyp: torch.Tensor, # (len_h, Sigma/Vocab)
+    ref: torch.Tensor, # (len_r, Sigma/Vocab)
     N: int = 6,
     beta: float = 2.0,
     clipped: bool = True,
@@ -97,8 +98,8 @@ def soft_chrf(
     recalls_sum = torch.tensor(0.0)
     
     for n in range(1, N + 1):
-        precisions_sum += soft_chrf_precision(hyp, ref, n=n, clipped=clipped)
-        recalls_sum += soft_chrf_recall(hyp, ref, n=n, clipped=clipped)
+        precisions_sum += soft_precision(hyp, ref, n=n, clipped=clipped)
+        recalls_sum += soft_recall(hyp, ref, n=n, clipped=clipped)
 
     avg_precision = precisions_sum / N
     avg_recall = recalls_sum / N
@@ -108,9 +109,9 @@ def soft_chrf(
     
     return f_score
 
-def hard_chrf_match(
-    hyp: str,
-    ref: str,
+def hard_match(
+    hyp: str | list[str],
+    ref: str | list[str],
     n: int,
     clipped: bool,
 ) -> float:
@@ -131,34 +132,34 @@ def hard_chrf_match(
     else:
         return sum(hyp_counts[ng] * ref_counts[ng] for ng in hyp_counts)
 
-def hard_chrf_precision(
-    hyp: str,
-    ref: str,
+def hard_precision(
+    hyp: str | list[str],
+    ref: str | list[str],
     n: int,
     clipped: bool,
 ) -> float:
     """
-    Compute standard chrF precision for a specific n-gram length `n`.
+    Compute standard precision for a specific n-gram length `n`.
     """
     if len(hyp) < n:
         return 0.0
 
-    return hard_chrf_match(hyp, ref, n=n, clipped=clipped) / (len(hyp) - n + 1)
+    return hard_match(hyp, ref, n=n, clipped=clipped) / (len(hyp) - n + 1)
 
-def hard_chrf_recall(
-    hyp: str,
-    ref: str,
+def hard_recall(
+    hyp: str | list[str],
+    ref: str | list[str],
     n: int,
     clipped: bool,
 ) -> float:
     """
-    Compute standard chrF recall for a specific n-gram length `n`.
+    Compute standard recall for a specific n-gram length `n`.
     """
 
     if len(ref) < n:
         return 0.0
 
-    return hard_chrf_match(hyp, ref, n=n, clipped=clipped) / (len(ref) - n + 1)
+    return hard_match(hyp, ref, n=n, clipped=clipped) / (len(ref) - n + 1)
 
 def hard_chrf(
     hyp: str,
@@ -175,8 +176,8 @@ def hard_chrf(
     recalls_sum = 0.0
     
     for n in range(1, N + 1):
-        precisions_sum += hard_chrf_precision(hyp, ref, n=n, clipped=clipped)
-        recalls_sum += hard_chrf_recall(hyp, ref, n=n, clipped=clipped)
+        precisions_sum += hard_precision(hyp, ref, n=n, clipped=clipped)
+        recalls_sum += hard_recall(hyp, ref, n=n, clipped=clipped)
 
     avg_precision = precisions_sum / N
     avg_recall = recalls_sum / N
@@ -188,7 +189,7 @@ def hard_chrf(
 
 
 def sample_str_distribution(
-    x: torch.Tensor, # (len, Sigma)
+    x: torch.Tensor, # (len, Sigma/Vocab)
 ) -> str:
     return "".join([
         chr(ord("a") + i)
