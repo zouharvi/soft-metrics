@@ -12,6 +12,7 @@ keywords = [
 ]
 dependencies = [
     "torch >= 2.14",
+    "toml >= 0.10",
 ]
 
 
