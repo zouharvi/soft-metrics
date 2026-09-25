@@ -1,6 +1,8 @@
 import statistics
 from typing import NamedTuple
+
 import torch
+
 
 class Item(NamedTuple):
     ref: str
@@ -8,12 +10,13 @@ class Item(NamedTuple):
      
 
 def get_data_raw() -> list[Item]:
-    import os
-    import requests
     import contextlib
-    import zipfile
     import glob
     import json
+    import os
+    import zipfile
+
+    import requests
 
     # TODO: change to some more standard texts
     with contextlib.chdir(os.path.dirname(__file__)+"/.."):
@@ -80,7 +83,7 @@ def evaluate_ordering(basic_chrf: list[list[float]], diff_chrf: list[list[float]
     return statistics.mean(corrs)
 
 
-def str_to_onehot_tensor(
+def str_to_tensor(
     x: str
 ) -> torch.Tensor:
     """

@@ -9,7 +9,7 @@ import torch
 os.chdir(os.path.dirname(os.path.abspath(__file__)) + "/..")
 
 from soft_metrics.compute import hard_chrf_expected, soft_chrf
-from soft_metrics.utils import get_data_raw, str_to_onehot_tensor
+from soft_metrics.utils import get_data_raw, str_to_tensor
 
 plt.rcParams["font.family"] = "serif"
 
@@ -30,7 +30,7 @@ def compute_chrfs(
         hard_chrf_item_local = []
         for hyp in item.hyps:
             # need "joint" Sigma, so one-hot together
-            hypref = str_to_onehot_tensor(hyp+item.ref)
+            hypref = str_to_tensor(hyp+item.ref)
             hyp_tensor = hypref[:len(hyp)]
             ref_tensor = hypref[len(hyp):]
 

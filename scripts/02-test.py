@@ -23,7 +23,7 @@ print(soft_chrf(hyp, ref).item())
 
 # %%
 
-from soft_metrics.utils import get_data_raw, str_to_onehot_tensor
+from soft_metrics.utils import get_data_raw, str_to_tensor
 
 data = get_data_raw()
 
@@ -34,7 +34,7 @@ hard_chrf_clipped_vals = []
 for item in data[:10]:
     for hyp in item.hyps:
         # need "joint" Sigma, so one-hot together
-        hypref = str_to_onehot_tensor(hyp+item.ref)
+        hypref = str_to_tensor(hyp+item.ref)
         hyp_tensor = hypref[:len(hyp)]
         ref_tensor = hypref[len(hyp):]
         soft_chrf_vals.append(soft_chrf(hyp_tensor, ref_tensor, clipped=False).item())
@@ -63,11 +63,11 @@ plt.show()
 # %%
 
 from soft_metrics.compute import hard_chrf, hard_chrf_expected, soft_chrf
-from soft_metrics.utils import get_data_raw, str_to_onehot_tensor
+from soft_metrics.utils import get_data_raw, str_to_tensor
 
 hyp = "a" * 1000 + "b" * 6
 ref = "a" * 6 + "b" * 1000
-hypref = str_to_onehot_tensor(hyp+ref)
+hypref = str_to_tensor(hyp+ref)
 hyp_tensor = hypref[:len(hyp)]
 ref_tensor = hypref[len(hyp):]
 print(soft_chrf(hyp_tensor, ref_tensor, clipped=True).item())
