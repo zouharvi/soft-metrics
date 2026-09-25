@@ -18,7 +18,7 @@ from soft_metrics.utils import get_data_raw, str_to_tensor
 data = get_data_raw()
 # reference length at least 10 words for stability
 data = [x for x in data if len(x.ref.split()) >= 10]
-data = random.Random(0).sample(data, k=10)
+data = random.Random(0).sample(data, k=100)
 
 def compute_metrics(
     data,
