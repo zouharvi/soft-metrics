@@ -1,7 +1,9 @@
+# %%
+
 import os
 import random
 import statistics
-
+import tqdm
 import matplotlib.pyplot as plt
 import scipy.stats
 import torch
@@ -9,11 +11,11 @@ import torch
 os.chdir(os.path.dirname(os.path.abspath(__file__)) + "/..")
 
 from soft_metrics.compute import hard_chrf_expected, soft_chrf
+from soft_metrics.compute import hard_bleu_expected, soft_bleu
+from soft_metrics.compute import hard_rouge_expected, soft_rouge
 from soft_metrics.utils import get_data_raw, str_to_tensor
 
 plt.rcParams["font.family"] = "serif"
-
-
 fig, axs = plt.subplots(1, 3, figsize=(11, 3))
 data = get_data_raw()
 
@@ -25,7 +27,7 @@ def compute_chrfs(
     soft_chrf_global = []
     hard_chrf_global = []
     corr_item = []
-    for item in random.Random(0).sample(data, k=10):
+    for item in tqdm.tqdm(random.Random(0).sample(data, k=10)):
         soft_chrf_item_local = []
         hard_chrf_item_local = []
         for hyp in item.hyps:
@@ -123,5 +125,7 @@ plt.tight_layout(pad=0.1)
 
 if not os.path.exists("computed"):
     os.makedirs("computed")
-plt.savefig("computed/absolute_error.svg")
+plt.savefig("computed/absolute_error_chrf.svg")
 plt.show()
+
+# %%

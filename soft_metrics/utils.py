@@ -84,15 +84,33 @@ def evaluate_ordering(basic_chrf: list[list[float]], diff_chrf: list[list[float]
 
 
 def str_to_tensor(
-    x: str
+    x: str | list[str]
 ) -> torch.Tensor:
     """
-    Convert a string to a one-hot tensor based on the observed Sigma.
+    Convert a string to a one-hot tensor based on the observed Sigma/Vocab.
     """
 
-    Sigma = set(x)
-    tensor = torch.zeros((len(x), len(Sigma)))
-    Sigma_to_i = {c: i for i, c in enumerate(Sigma)}
+    vocab = set(x)
+    tensor = torch.zeros((len(x), len(vocab)))
+    vocab_to_i = {c: i for i, c in enumerate(vocab)}
     for i, c in enumerate(x):
-        tensor[i, Sigma_to_i[c]] = 1.0
+        tensor[i, vocab_to_i[c]] = 1.0
     return tensor
+
+
+def sample_str_distribution(
+    x: torch.Tensor, # (len, Sigma/Vocab)
+) -> str:
+    return "".join([
+        # this will create random Unicode characters for large vocab size
+        # but as long as they're unique, it's fine
+        chr(ord("a") + i)
+        for i in  torch.multinomial(x, num_samples=1).squeeze(-1)
+    ])
+
+
+def tokenize(x: str) -> list[str]:
+    """
+    Tokenize a string into a list of tokens.
+    """
+    return x.split()

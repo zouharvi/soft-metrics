@@ -1,6 +1,8 @@
 import collections
+import math
 import statistics
-
+from typing import Callable
+from soft_metrics import utils
 import torch
 
 
@@ -188,13 +190,25 @@ def hard_chrf(
     return f_score
 
 
-def sample_str_distribution(
-    x: torch.Tensor, # (len, Sigma/Vocab)
-) -> str:
-    return "".join([
-        chr(ord("a") + i)
-        for i in  torch.multinomial(x, num_samples=1).squeeze(-1)
-    ])
+
+def hard_metric_expected(
+    hyp: torch.Tensor,
+    ref: torch.Tensor,
+    metric_fn: Callable[[str, str], float],
+    samples: int,
+    **kwargs,
+):
+    """
+    Compute expected value of a hard metric over probabilistic inputs.
+    """
+    assert samples > 0
+    metrics = []
+    for _ in range(samples):
+        hyp_str = utils.sample_str_distribution(hyp)
+        ref_str = utils.sample_str_distribution(ref)
+        metrics.append(metric_fn(hyp_str, ref_str, **kwargs))
+    return statistics.mean(metrics)
+
 
 def hard_chrf_expected(
     hyp: torch.Tensor,
@@ -204,10 +218,106 @@ def hard_chrf_expected(
     beta: float = 2.0,
     clipped: bool = True,
 ) -> float:
-    assert samples > 0
-    chrfs = []
-    for _ in range(samples):
-        hyp_str = sample_str_distribution(hyp)
-        ref_str = sample_str_distribution(ref)
-        chrfs.append(hard_chrf(hyp_str, ref_str, N=N, beta=beta, clipped=clipped))
-    return statistics.mean(chrfs)
+    """
+    Compute expected value of hard chrF over probabilistic inputs.
+    """
+    return hard_metric_expected(
+        hyp, ref, hard_chrf,
+        samples=samples,
+        N=N, beta=beta, clipped=clipped
+    )
+
+def hard_bleu_expected(
+    hyp: torch.Tensor,
+    ref: torch.Tensor,
+    samples: int = 100,
+    N: int = 4,
+    clipped: bool = True,
+) -> float:
+    """
+    Compute expected value of hard BLEU over probabilistic inputs.
+    """
+    return hard_metric_expected(
+        hyp, ref, hard_bleu,
+        samples=samples,
+        N=N, clipped=clipped
+    )
+
+
+def hard_rouge_expected(
+    hyp: torch.Tensor,
+    ref: torch.Tensor,
+    samples: int = 100,
+    n: int = 1,
+    clipped: bool = True,
+) -> float:
+    """
+    Compute expected value of hard ROUGE over probabilistic inputs.
+    """
+    return hard_metric_expected(
+        hyp, ref, hard_rouge,
+        samples=samples,
+        n=n, clipped=clipped
+    )
+
+
+def hard_rouge(
+    hyp: str,
+    ref: str,
+    n: int = 1,
+    clipped: bool = True,
+) -> float:
+    return hard_recall(utils.tokenize(hyp), utils.tokenize(ref), n=n, clipped=clipped)
+
+
+def soft_rouge(
+    hyp: torch.Tensor,
+    ref: torch.Tensor,
+    n: int = 1,
+    clipped: bool = True,
+) -> torch.Tensor:
+    return soft_recall(hyp, ref, n=n, clipped=clipped)
+
+
+def hard_bleu(
+    hyp: str,
+    ref: str,
+    N: int = 4,
+    clipped: bool = True,
+) -> float:
+    hyp_tok = utils.tokenize(hyp)
+    ref_tok = utils.tokenize(ref)
+    if len(hyp_tok) == 0:
+        return 0.0
+    brevity = 1.0 if len(hyp_tok) > len(ref_tok) else math.exp(1 - len(ref_tok) / len(hyp_tok))
+
+    log_precisions_sum = 0.0
+    for n in range(1, N + 1):
+        prec = hard_precision(hyp_tok, ref_tok, n=n, clipped=clipped)
+        if prec == 0.0:
+            return 0.0
+        log_precisions_sum += math.log(prec)
+
+    return brevity * math.exp(log_precisions_sum / N)
+
+
+def soft_bleu(
+    hyp: torch.Tensor,
+    ref: torch.Tensor,
+    N: int = 4,
+    clipped: bool = True,
+) -> torch.Tensor:
+    len_h = hyp.shape[0]
+    len_r = ref.shape[0]
+
+    if len_h == 0:
+        return torch.tensor(0.0, device=hyp.device)
+
+    brevity = 1.0 if len_h > len_r else math.exp(1 - len_r / len_h)
+
+    log_precisions_sum = torch.tensor(0.0, device=hyp.device)
+    for n in range(1, N + 1):
+        prec = soft_precision(hyp, ref, n=n, clipped=clipped)
+        log_precisions_sum += torch.log(prec + 1e-8)
+
+    return brevity * torch.exp(log_precisions_sum / N)
