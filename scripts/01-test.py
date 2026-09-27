@@ -1,8 +1,7 @@
 # %%
-import torch
 
 from soft_metrics.compute import hard_bleu, hard_bleu_expected, soft_bleu
-from soft_metrics.utils import tokenize, str_to_tensor, sample_str_distribution
+from soft_metrics.utils import sample_str_distribution, str_to_tensor, tokenize
 
 hyp_str = "the doggie runs very fast"
 ref_str = "the dog runs very fast"
@@ -25,8 +24,9 @@ print("Exp Hard BLEU:", hard_bleu_expected(hyp_tensor, ref_tensor, samples=1))
 
 # %%
 
-from soft_metrics.utils import get_data_raw
 import random
+
+from soft_metrics.utils import get_data_raw
 
 data = get_data_raw()
 

@@ -1,20 +1,25 @@
+# ruff: noqa: B023
 import os
 import random
 import statistics
 import sys
-import torch
+
 import scipy.stats
-import torch.nn.functional as F
 import toml
+import torch
+import torch.nn.functional as F
 import tqdm
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)) + "/..")
 from soft_metrics.compute import (
-    hard_chrf, soft_chrf,
-    hard_bleu, soft_bleu,
-    hard_rouge, soft_rouge
+    hard_bleu,
+    hard_chrf,
+    hard_rouge,
+    soft_bleu,
+    soft_chrf,
+    soft_rouge,
 )
-from soft_metrics.utils import tokenize, get_data_raw
+from soft_metrics.utils import get_data_raw, tokenize
 
 data = get_data_raw()
 data = [x for x in data if len(x.ref.split()) >= 10]
@@ -22,7 +27,7 @@ random.seed(0)
 data = random.sample(data, k=10)
 
 METRICS = ["chrf", "bleu", "rouge"]
-K_reinforce = 20_000
+K_reinforce = 50_000
 
 results_dict = {}
 

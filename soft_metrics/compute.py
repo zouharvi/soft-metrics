@@ -1,9 +1,14 @@
 import collections
 import math
 import statistics
-from typing import Callable
-from soft_metrics import utils
+from collections.abc import Callable
+from typing import Literal
+
 import torch
+
+from soft_metrics import utils
+
+APPROX = Literal["upper", "lower", "mean"]
 
 
 def soft_match(
@@ -11,104 +16,103 @@ def soft_match(
     ref: torch.Tensor, # (len_r, Sigma/Vocab)
     n: int,
     clipped: bool,
+    approx: APPROX = "mean",
 ) -> torch.Tensor:
     """
-    Differentiable match computation
+    Differentiable match computation with variable bounding strategy
     """
     
     len_r, _ = ref.shape
     len_h, _ = hyp.shape
     
     if len_h < n or len_r < n:
-        return torch.tensor(0.0)
+        return torch.tensor(0.0, device=hyp.device)
 
-    # compute character-level match probabilities between all pairs of positions.
-    # char_matches[i, j] = probability that hyp[i] and ref[j] are the same character
     char_matches = hyp @ ref.T  # (len_h, len_r)
     
-    # compute n-gram match probabilities.
-    # multiply the character match probabilities over the n-gram length
-    ngram_matches = torch.ones(len_h - n + 1, len_r - n + 1)
-    # ngram_matches[i, j] = probability of exact match between hyp[i:i+n] and ref[j:j+n]
+    ngram_matches = torch.ones(len_h - n + 1, len_r - n + 1, device=hyp.device)
     for k in range(n):
         ngram_matches = ngram_matches * char_matches[k : k + len_h - n + 1, k : k + len_r - n + 1]
 
-    if clipped:
-        # # old heuristics that normalizes at most 1.0 from hyp or ref side
-        # hyp_matches = ngram_matches.sum(dim=1).clamp(max=1.0).sum()
-        # ref_matches = ngram_matches.sum(dim=0).clamp(max=1.0).sum()
-        # return torch.min(hyp_matches, ref_matches)
-        
-        # we need the count of each hypothesis n-gram within the hypothesis itself (C_h)
-        hyp_char_matches = hyp @ hyp.T
-        hyp_ngram_matches = torch.ones(len_h - n + 1, len_h - n + 1, device=hyp.device)
-        for k in range(n):
-            hyp_ngram_matches = hyp_ngram_matches * hyp_char_matches[k : k + len_h - n + 1, k : k + len_h - n + 1]
-            
-        c_h = hyp_ngram_matches.sum(dim=1)  # Expected count in hyp for each hyp position
-        c_r = ngram_matches.sum(dim=1)      # Expected count in ref for each hyp position
-        
-        # each position's contribution is C_r / max(C_h, C_r).
-        # summing this over all hypothesis positions gives the raw clipped matches.
-        raw_match = (c_r / torch.maximum(c_h, c_r).clamp(min=1e-8)).sum()
-        
-        # a clipped match must not exceed the unclipped sum, 
-        # nor the total possible n-grams in the hypothesis or reference.
-        unclipped_match = ngram_matches.sum()
-        max_possible = min(len_h - n + 1, len_r - n + 1)
-        return torch.clamp(raw_match, max=torch.min(unclipped_match, torch.tensor(max_possible, dtype=raw_match.dtype, device=raw_match.device)))
-    else:
-        # compute total matches.
-        # in a simple unclipped approximation, we just sum all match probabilities.
+    if not clipped:
         return ngram_matches.sum()
+        
+    hyp_char_matches = hyp @ hyp.T
+    hyp_ngram_matches = torch.ones(len_h - n + 1, len_h - n + 1, device=hyp.device)
+    for k in range(n):
+        hyp_ngram_matches = hyp_ngram_matches * hyp_char_matches[k : k + len_h - n + 1, k : k + len_h - n + 1]
+        
+    c_h = hyp_ngram_matches.sum(dim=1)  # mu_h
+    c_r = ngram_matches.sum(dim=1)      # mu_r
+    
+    if approx == "upper":
+        raw_match_tensor = torch.minimum(c_h, c_r)
+    else:
+        var_h = (hyp_ngram_matches * (1.0 - hyp_ngram_matches)).sum(dim=1)
+        var_r = (ngram_matches * (1.0 - ngram_matches)).sum(dim=1)
+        
+        diff = c_h - c_r
+        sqrt_term = torch.sqrt(diff**2 + var_h + var_r + 1e-8)
+        lb_match = 0.5 * (c_h + c_r - sqrt_term)
+        lb_match = torch.clamp(lb_match, min=0.0)
+        
+        if approx == "lower":
+            raw_match_tensor = lb_match
+        elif approx == "mean":
+            ub_match = torch.minimum(c_h, c_r)
+            raw_match_tensor = 0.5 * (ub_match + lb_match)
+        else:
+            raise ValueError(f"Unknown approx: {approx}")
+            
+    raw_match = (raw_match_tensor / torch.clamp(c_h, min=1e-8)).sum()
+    
+    unclipped_match = ngram_matches.sum()
+    max_possible = min(len_h - n + 1, len_r - n + 1)
+    return torch.clamp(raw_match, max=torch.min(unclipped_match, torch.tensor(max_possible, dtype=raw_match.dtype, device=raw_match.device)))
 
 def soft_precision(
-    hyp: torch.Tensor, # (len_h, Sigma/Vocab)
-    ref: torch.Tensor, # (len_r, Sigma/Vocab)
+    hyp: torch.Tensor,
+    ref: torch.Tensor,
     n: int,
     clipped: bool,
+    approx: APPROX = "mean",
 ) -> torch.Tensor:
     if hyp.shape[0] < n:
-        return torch.tensor(0.0)
-    # matches / number of possible n-grams in the hypothesis.
-    return soft_match(hyp, ref, n=n, clipped=clipped) / (hyp.shape[0] - n + 1)
+        return torch.tensor(0.0, device=hyp.device)
+    return soft_match(hyp, ref, n=n, clipped=clipped, approx=approx) / (hyp.shape[0] - n + 1)
 
 
 def soft_recall(
-    hyp: torch.Tensor, # (len_h, Sigma/Vocab)
-    ref: torch.Tensor, # (len_r, Sigma/Vocab)
+    hyp: torch.Tensor,
+    ref: torch.Tensor,
     n: int,
     clipped: bool,
+    approx: APPROX = "mean",
 ) -> torch.Tensor:
     if ref.shape[0] < n:
-        return torch.tensor(0.0)
-    # matches / number of possible n-grams in the reference.
-    return soft_match(hyp, ref, n=n, clipped=clipped) / (ref.shape[0] - n + 1)
+        return torch.tensor(0.0, device=hyp.device)
+    return soft_match(hyp, ref, n=n, clipped=clipped, approx=approx) / (ref.shape[0] - n + 1)
 
 
 def soft_chrf(
-    hyp: torch.Tensor, # (len_h, Sigma/Vocab)
-    ref: torch.Tensor, # (len_r, Sigma/Vocab)
+    hyp: torch.Tensor,
+    ref: torch.Tensor,
     N: int = 6,
     beta: float = 2.0,
     clipped: bool = True,
+    approx: APPROX = "mean",
 ) -> torch.Tensor:
-    """
-    Differentiable chrF computation.
-    """
     precisions_sum = torch.tensor(0.0, device=hyp.device, dtype=hyp.dtype)
     recalls_sum = torch.tensor(0.0, device=hyp.device, dtype=hyp.dtype)
     
     for n in range(1, N + 1):
-        precisions_sum += soft_precision(hyp, ref, n=n, clipped=clipped)
-        recalls_sum += soft_recall(hyp, ref, n=n, clipped=clipped)
+        precisions_sum += soft_precision(hyp, ref, n=n, clipped=clipped, approx=approx)
+        recalls_sum += soft_recall(hyp, ref, n=n, clipped=clipped, approx=approx)
 
     avg_precision = precisions_sum / N
     avg_recall = recalls_sum / N
 
-    # compute F-score
     f_score = (1 + beta**2) * (avg_precision * avg_recall) / (beta**2 * avg_precision + avg_recall + 1e-8)
-    
     return f_score
 
 def hard_match(
@@ -285,8 +289,9 @@ def soft_rouge(
     ref: torch.Tensor,
     n: int = 1,
     clipped: bool = True,
+    approx: APPROX = "mean",
 ) -> torch.Tensor:
-    return soft_recall(hyp, ref, n=n, clipped=clipped)
+    return soft_recall(hyp, ref, n=n, clipped=clipped, approx=approx)
 
 
 def hard_bleu(
@@ -324,7 +329,6 @@ def hard_bleu(
             
         log_precisions_sum += math.log(prec)
 
-    # Use effective order (divide by the number of orders actually computed)
     effective_n = min(N, len_h, len_r)
     if effective_n == 0:
         return 0.0
@@ -337,6 +341,7 @@ def soft_bleu(
     ref: torch.Tensor,
     N: int = 4,
     clipped: bool = True,
+    approx: APPROX = "mean",
 ) -> torch.Tensor:
     len_h = hyp.shape[0]
     len_r = ref.shape[0]
@@ -353,16 +358,14 @@ def soft_bleu(
         if total_ngrams <= 0:
             break
             
-        prec = soft_precision(hyp, ref, n=n, clipped=clipped)
+        prec = soft_precision(hyp, ref, n=n, clipped=clipped, approx=approx)
         
-        # apply smoothing softly: if prec is very small, fallback to smooth_value / total_ngrams
         if n == 1:
             log_precisions_sum += torch.log(prec + 1e-8)
         else:
             if prec.item() <= 1e-8:
                 smooth_value *= 0.5
             smoothed_prec = smooth_value / total_ngrams
-            # We use max to smoothly fallback when precision is exactly 0
             log_precisions_sum += torch.log(torch.clamp(prec, min=smoothed_prec))
 
     effective_n = min(N, len_h, len_r)
