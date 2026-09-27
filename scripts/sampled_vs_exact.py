@@ -23,7 +23,7 @@ if __name__=="__main__":
             tok_to_char_vocab_mapping[vals].append(vocabulary_chars[c])
     char_to_tok_vocab_mapping["<eos>"].append((0,0))
     tok_to_char_vocab_mapping[0].append(0)
-    print(vocabulary_tokens,  vocabulary_chars, char_to_tok_vocab_mapping, tok_to_char_vocab_mapping)
+
     probabilities = torch.tensor([
                      [0.0,0.6,0.01,0.01,0.01,0.36,0.01],
                      [0.0,0.01,0.95,0.01,0.01,0.01,0.01],
@@ -40,7 +40,7 @@ if __name__=="__main__":
 
 
     #sampling
-    sampled_lattices = top_p_sample_sequences(probabilities,0.9,1,eos_token_id=0)
+    sampled_lattices = top_p_sample_sequences(probabilities,0.9,100,L=probabilities.shape[0]*3,eos_token_id=0)
 
     res_approx = efficient_subword_to_char(probabilities,
                                                      sampled_lattices, 
@@ -51,6 +51,9 @@ if __name__=="__main__":
     
     #exact
     res_exact = naive_subword_to_char(probabilities,sampled_lattices,tok_to_char_vocab_mapping,len(vocabulary_chars))
+
+    min_char_length = min(res_approx.shape[1],res_exact.shape[1])
+    
 
     plot_probability_sequences(probabilities=[probabilities, res_approx, res_exact],
             labels=[token_labels, character_labels, character_labels],

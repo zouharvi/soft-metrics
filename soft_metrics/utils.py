@@ -142,7 +142,6 @@ def plot_probability_sequences(
     for i in range(len(probabilities)):
         plots.append((axes[i], probabilities[i], labels[i], titles[i]))
     for axis, values, labels, title in plots:
-        print(axis,values, labels, title)
         image = axis.imshow(
             values.detach().cpu().numpy(),
             aspect="auto",
