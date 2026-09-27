@@ -4,6 +4,7 @@ import torch
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 
+
 def _top_p_distribution(distribution: torch.Tensor, p: float) -> tuple[torch.Tensor, torch.Tensor]:
     sorted_probs, sorted_ids = torch.sort(distribution, descending=True)
     cumulative_probs = torch.cumsum(sorted_probs, dim=0)
@@ -78,6 +79,8 @@ def marginalize_token_distributions_over_paths(
     and summed. The row is normalized over characters compatible with the
     current history. Character rows from consecutive sampled tokens are then
     concatenated, producing one variable-length character lattice per path.
+    Prefix membership is indexed once, and rows shared by paths at the same
+    token position are computed once while retaining their autograd graph.
     """
     if probabilities.ndim != 2:
         raise ValueError("probabilities must have shape (L, vocabulary_size)")
@@ -88,7 +91,25 @@ def marginalize_token_distributions_over_paths(
     except (KeyError, IndexError, TypeError) as error:
         raise ValueError("token_to_char_ids must define every token ID") from error
 
-   
+    if not sampled_paths:
+        return []
+
+    prefix_members: dict[tuple[int, ...], tuple[list[int], list[int]]] = {}
+    for token_id, characters in enumerate(token_characters):
+        for offset, character in enumerate(characters):
+            # Characters outside the output vocabulary were ignored by the
+            # original per-character scan.
+            if 0 <= character < character_vocab_size:
+                members, next_characters = prefix_members.setdefault(
+                    characters[:offset], ([], [])
+                )
+                members.append(token_id)
+                next_characters.append(character)
+
+    prefix_indices: dict[tuple[int, ...], tuple[torch.Tensor, torch.Tensor]] = {}
+    row_cache: dict[tuple[int, tuple[int, ...]], torch.Tensor] = {}
+    masses: list[torch.Tensor] = []
+    probability_checks: list[torch.Tensor] = []
     results: list[torch.Tensor] = []
     for path in sampled_paths:
         if path.ndim != 1 or path.dtype != torch.long:
@@ -99,33 +120,24 @@ def marginalize_token_distributions_over_paths(
         for position, sampled_token in enumerate(path.tolist()):
             history: tuple[int, ...] = ()
             for observed_character in token_characters[sampled_token]:
-                per_character: list[torch.Tensor] = []
-                for candidate_character in range(character_vocab_size):
-                    prefix = history + (candidate_character,)
-                    matching_tokens = [
-                        token_id
-                        for token_id, characters in enumerate(token_characters)
-                        if characters[:len(prefix)] == prefix
-                    ]
-                    if matching_tokens:
-                        indices = torch.tensor(
-                            matching_tokens,
-                            dtype=torch.long,
-                            device=probabilities.device,
+                key = (position, history)
+                if key not in row_cache:
+                    if history not in prefix_indices:
+                        members, next_characters = prefix_members.get(history, ([], []))
+                        prefix_indices[history] = (
+                            torch.tensor(members, dtype=torch.long, device=probabilities.device),
+                            torch.tensor(next_characters, dtype=torch.long, device=probabilities.device),
                         )
-                        per_character.append(
-                            torch.gather(probabilities[position], 0, indices).sum()
-                        )
-                    else:
-                        per_character.append(probabilities.new_zeros(()))
-
-                character_distribution = torch.stack(per_character)
-                mass = character_distribution.sum()
-                if mass.item() <= 0:
-                    raise ValueError(
-                        "sampled token prefix has zero mass in its token distribution"
+                    indices, character_ids = prefix_indices[history]
+                    character_distribution = probabilities.new_zeros(
+                        character_vocab_size
+                    ).scatter_add(
+                        0, character_ids, probabilities[position].index_select(0, indices)
                     )
-                character_rows.append(character_distribution / mass)
+                    mass = character_distribution.sum()
+                    masses.append(mass.detach())
+                    row_cache[key] = character_distribution / mass
+                character_rows.append(row_cache[key])
                 observed_characters.append(observed_character)
                 history += (observed_character,)
 
@@ -148,14 +160,19 @@ def marginalize_token_distributions_over_paths(
                 .double().log().sum()
             )
 
-            if not torch.isclose(
+            probability_checks.append(torch.isclose(
                 character_log_probability, token_log_probability, rtol=1e-5, atol=1e-6
-            ):
-                raise AssertionError(
-                    "character sequence probability does not match token sequence probability"
-                )
+            ))
         results.append(lattice)
 
+    if masses and (torch.stack(masses) <= 0).any().item():
+        raise ValueError(
+            "sampled token prefix has zero mass in its token distribution"
+        )
+    if probability_checks and not torch.stack(probability_checks).all().item():
+        raise AssertionError(
+            "character sequence probability does not match token sequence probability"
+        )
     return results
 
 
@@ -207,59 +224,9 @@ def approximate_character_distribution(
     )
 
 
-def plot_probability_sequences(
-    token_probabilities: torch.Tensor,
-    character_probabilities: torch.Tensor,
-    token_labels: Sequence[str] | None = None,
-    character_labels: Sequence[str] | None = None,
-    show: bool = True,
-):
-    """Plot token and corresponding character probabilities as heatmaps.
-
-    Rows represent sequence positions and columns represent vocabulary entries.
-    The function returns ``(figure, axes)`` so callers can further customize or
-    save the plot. Matplotlib is imported lazily to keep plotting optional.
-    """
-    if token_probabilities.ndim != 2 or character_probabilities.ndim != 2:
-        raise ValueError("both probability tensors must be two-dimensional")
-    if token_labels is not None and len(token_labels) != token_probabilities.shape[1]:
-        raise ValueError("token_labels must match the token vocabulary size")
-    if (
-        character_labels is not None
-        and len(character_labels) != character_probabilities.shape[1]
-    ):
-        raise ValueError("character_labels must match the character vocabulary size")
-
-    import matplotlib.pyplot as plt
-
-    figure, axes = plt.subplots(1, 2, figsize=(14, 6), constrained_layout=True)
-    plots = (
-        (axes[0], token_probabilities, token_labels, "Token probabilities"),
-        (axes[1], character_probabilities, character_labels, "Character probabilities"),
-    )
-    for axis, values, labels, title in plots:
-        image = axis.imshow(
-            values.detach().cpu().numpy(),
-            aspect="auto",
-            interpolation="nearest",
-            vmin=0.0,
-            vmax=1.0,
-            cmap="viridis",
-        )
-        axis.set_title(title)
-        axis.set_xlabel("Vocabulary")
-        axis.set_ylabel("Sequence position")
-        axis.set_yticks(range(values.shape[0]))
-        if labels is not None:
-            axis.set_xticks(range(len(labels)), labels, rotation=45, ha="right")
-        figure.colorbar(image, ax=axis, label="Probability")
-
-    if show:
-        plt.show()
-    return figure, axes
-
-
 if __name__=="__main__":
+    from soft_chrf.utils import plot_probability_sequences
+
     vocabulary_tokens = {"<eos>":0,"a":1, "cat":2,"sat":3,"on":4,"the":5,"mat":6}
     vocabulary_chars = {"<eos>":0}
     i=1
@@ -276,7 +243,7 @@ if __name__=="__main__":
             tok_to_char_vocab_mapping[vals].append(vocabulary_chars[c])
     char_to_tok_vocab_mapping["<eos>"].append((0,0))
     tok_to_char_vocab_mapping[0].append(0)
-    print(vocabulary_tokens,  vocabulary_chars, char_to_tok_vocab_mapping, tok_to_char_vocab_mapping)
+
     probabilities = torch.tensor([
                      [0.0,0.6,0.01,0.01,0.01,0.36,0.01],
                      [0.0,0.01,0.95,0.01,0.01,0.01,0.01],
@@ -286,7 +253,7 @@ if __name__=="__main__":
                      [0.0,0.01,0.01,0.01,0.01,0.01,0.95],
                      [1.0,0.0,0.0,0.0,0.0,0.0,0.0]
                      ])
-    print(probabilities)
+
 
     sampled_lattices = top_p_sample_sequences(probabilities,0.9,100,eos_token_id=0)
 
@@ -295,7 +262,7 @@ if __name__=="__main__":
                                                      tok_to_char_vocab_mapping, 
                                                      len(vocabulary_chars)
                                                      )
-    print(res.shape)
+
     token_labels = [token for token, _ in sorted(vocabulary_tokens.items(), key=lambda item: item[1])]
     character_labels = [
         character for character, _ in sorted(vocabulary_chars.items(), key=lambda item: item[1])

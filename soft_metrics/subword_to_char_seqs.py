@@ -3,6 +3,7 @@ Strategies for going from sequences of subword probabilities from model output t
 """
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
+from utils import plot_probability_sequences
 
 import torch
 
@@ -63,9 +64,9 @@ def efficient_subword_to_char(steps, char2id):
 
 def main():
     if __package__:
-        from .tok_to_char import plot_probability_sequences, top_p_sample_sequences
+        from .tok_to_char import top_p_sample_sequences
     else:
-        from tok_to_char import plot_probability_sequences, top_p_sample_sequences
+        from tok_to_char import top_p_sample_sequences
 
     vocabulary_tokens = {"<eos>":0,"a":1, "cat":2,"sat":3,"on":4,"the":5,"mat":6}
     vocabulary_chars = {"<eos>":0}
@@ -109,10 +110,9 @@ def main():
         character for character, _ in sorted(vocabulary_chars.items(), key=lambda item: item[1])
     ]
     plot_probability_sequences(
-        probabilities,
-        res,
-        token_labels=token_labels,
-        character_labels=character_labels,
+        [probabilities,res],
+        labels=[token_labels,character_labels],
+        titles=["Token Probabilities","Character Probabilities"]
     )
 
 
