@@ -21,11 +21,16 @@ from soft_metrics.compute import (
     soft_rouge,
 )
 from soft_metrics.utils import get_data_raw, tokenize
+from soft_metrics.compute_others import (
+    soft_bleu_lower_zhukov,
+    soft_bleu_casas,
+    soft_bleu_wang,
+)
 
 data = get_data_raw()
 data = [x for x in data if len(x.ref.split()) >= 10 and len(x.ref.split()) < 50 and len(x.hyps) >= 10]
 random.seed(0)
-data = random.sample(data, k=100)
+data = random.sample(data, k=1)
 
 METRICS = ["chrf", "bleu", "rouge"]
 SAMPLE_COUNTS = [1, 100, 1_000, 10_000]
@@ -33,7 +38,7 @@ FD_COUNTS = [1]
 MASTER_K = 100_000
 
 # Results structure: results_lists[method][metric] = list of {cos, tau, l2, time}
-methods = [f"reinforce_{k}" for k in SAMPLE_COUNTS] + [f"fd_{k}" for k in FD_COUNTS] + ["soft_upper", "soft_center", "soft_lower"]
+methods = [f"reinforce_{k}" for k in SAMPLE_COUNTS] + [f"fd_{k}" for k in FD_COUNTS] + ["soft_upper", "soft_center", "soft_lower", "zhukov", "casas", "wang"]
 results_lists = {method: {m: [] for m in METRICS} for method in methods}
 
 for METRIC in METRICS:
@@ -122,7 +127,7 @@ for METRIC in METRICS:
         grad_master = get_reinforce_grad(MASTER_K)
 
         # 2. Analytical Soft Gradient Evaluation
-        def compute_soft(bound_name, soft_fn):
+        def compute_soft(method_name, soft_fn):
             start_t = time.perf_counter()
             soft_score = soft_fn(probs, ref_tensor)
             soft_score.backward(retain_graph=True)
@@ -133,11 +138,15 @@ for METRIC in METRICS:
 
             eval_soft = evaluate_grads(grad_master, grad_soft)
             eval_soft["time"] = soft_time
-            results_lists[f"soft_{bound_name}"][METRIC].append(eval_soft)
+            results_lists[method_name][METRIC].append(eval_soft)
 
-        compute_soft("upper", soft_fn_upper)
-        compute_soft("center", soft_fn_center)
-        compute_soft("lower", soft_fn_lower)
+        compute_soft("soft_upper", soft_fn_upper)
+        compute_soft("soft_center", soft_fn_center)
+        compute_soft("soft_lower", soft_fn_lower)
+        if METRIC == "bleu":
+            compute_soft("zhukov", soft_bleu_lower_zhukov)
+            compute_soft("casas", soft_bleu_casas)
+            compute_soft("wang", soft_bleu_wang)
 
         # 3. REINFORCE Gradients Evaluation at different sample counts
         for k in SAMPLE_COUNTS:
@@ -180,6 +189,8 @@ for METRIC in METRICS:
 
 # Aggregate and Average (with Confidence Intervals)
 def avg_dicts(dicts):
+    if not dicts:
+        return {}
     res = {}
     n = len(dicts)
     for k in dicts[0]:
@@ -210,7 +221,10 @@ final_results = {}
 for method in methods:
     final_results[method] = {}
     for metric in METRICS:
-        final_results[method][metric] = avg_dicts(results_lists[method][metric])
+        if results_lists[method][metric]:
+            final_results[method][metric] = avg_dicts(results_lists[method][metric])
+    if not final_results[method]:
+        del final_results[method]
 
 out_dir = "computed"
 if not os.path.exists(out_dir):
