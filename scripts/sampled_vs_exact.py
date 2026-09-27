@@ -1,7 +1,7 @@
-from soft_chrf.tok_to_char import approximate_character_distribution, top_p_sample_sequences
-from soft_chrf.subword_to_char_seqs import naive_subword_to_char
+from soft_metrics.subword_to_char_seqs import naive_subword_to_char, approximate_character_distribution, top_p_sample_sequences
+from soft_metrics.utils import plot_probability_sequences
 import torch
-from soft_chrf.utils import plot_probability_sequences
+
 from collections import defaultdict
 
 
