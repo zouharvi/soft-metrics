@@ -2,10 +2,8 @@
 
 import os
 import random
-import statistics
 
 import matplotlib.pyplot as plt
-import scipy.stats
 import torch
 import tqdm
 
@@ -37,9 +35,7 @@ def compute_metrics(
     
     soft_vals_upper, soft_vals_mean, soft_vals_lower = [], [], []
     hard_vals = []
-    
-    corr_item_u, corr_item_m, corr_item_l = [], [], []
-    
+        
     for item in tqdm.tqdm(data):
         soft_item_u, soft_item_m, soft_item_l = [], [], []
         hard_item_local = []
@@ -87,21 +83,11 @@ def compute_metrics(
             soft_vals_lower.append(sv_l)
             hard_vals.append(hard_val)
             
-        corr_item_u.append(scipy.stats.kendalltau(soft_item_u, hard_item_local)[0])
-        corr_item_m.append(scipy.stats.kendalltau(soft_item_m, hard_item_local)[0])
-        corr_item_l.append(scipy.stats.kendalltau(soft_item_l, hard_item_local)[0])
-
     return {
         "hard": [v * 100 for v in hard_vals],
         "upper": [v * 100 for v in soft_vals_upper],
         "center": [v * 100 for v in soft_vals_mean],
         "lower": [v * 100 for v in soft_vals_lower],
-        "corr_global_u": float(scipy.stats.kendalltau(soft_vals_upper, hard_vals)[0]), # type: ignore
-        "corr_global_m": float(scipy.stats.kendalltau(soft_vals_mean, hard_vals)[0]), # type: ignore
-        "corr_global_l": float(scipy.stats.kendalltau(soft_vals_lower, hard_vals)[0]), # type: ignore
-        "corr_item_u": statistics.mean(corr_item_u),
-        "corr_item_m": statistics.mean(corr_item_m),
-        "corr_item_l": statistics.mean(corr_item_l),
     }
 
 TEXT_KWARGS = dict(
@@ -151,10 +137,6 @@ for metric_i, metric in enumerate(metrics):
         ax.scatter(res["hard"], res["upper"], color="darkgreen", label="Upper", **SCATTER_KWARGS)
         ax.scatter(res["hard"], res["center"], color="darkblue", label="Mean", **SCATTER_KWARGS)
         ax.scatter(res["hard"], res["lower"], color="darkred", label="Lower", **SCATTER_KWARGS)
-        
-        ax.text(0.5, 0.21, f"$\\tau_\\text{{global}}$={res['corr_global_u']:.2f}, $\\tau_\\text{{item}}$={res['corr_item_u']:.2f} (upper)", color="darkgreen", transform=ax.transAxes, **TEXT_KWARGS)
-        ax.text(0.5, 0.13, f"$\\tau_\\text{{global}}$={res['corr_global_m']:.2f}, $\\tau_\\text{{item}}$={res['corr_item_m']:.2f} (mean)", color="darkblue", transform=ax.transAxes, **TEXT_KWARGS)
-        ax.text(0.5, 0.05, f"$\\tau_\\text{{global}}$={res['corr_global_l']:.2f}, $\\tau_\\text{{item}}$={res['corr_item_l']:.2f} (lower)", color="darkred", transform=ax.transAxes, **TEXT_KWARGS)
         
         if metric_i == 0:
             ax.set_title(titles[col])
