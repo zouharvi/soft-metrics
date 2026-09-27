@@ -1,5 +1,6 @@
-from soft_metrics.subword_to_char_seqs import naive_subword_to_char, approximate_character_distribution, top_p_sample_sequences
 from soft_metrics.utils import plot_probability_sequences
+from soft_metrics.subword_to_char_seqs import naive_subword_to_char, efficient_subword_to_char, top_p_sample_sequences
+
 import torch
 
 from collections import defaultdict
@@ -39,9 +40,9 @@ if __name__=="__main__":
 
 
     #sampling
-    sampled_lattices = top_p_sample_sequences(probabilities,0.9,100,eos_token_id=0)
+    sampled_lattices = top_p_sample_sequences(probabilities,0.9,1,eos_token_id=0)
 
-    res_approx = approximate_character_distribution(probabilities,
+    res_approx = efficient_subword_to_char(probabilities,
                                                      sampled_lattices, 
                                                      tok_to_char_vocab_mapping, 
                                                      len(vocabulary_chars)
