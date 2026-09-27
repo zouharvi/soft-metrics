@@ -23,7 +23,7 @@ from soft_metrics.compute import (
 from soft_metrics.utils import get_data_raw, tokenize
 
 data = get_data_raw()
-data = [x for x in data if len(x.ref.split()) >= 10 and len(x.ref.split()) < 50]
+data = [x for x in data if len(x.ref.split()) >= 10 and len(x.ref.split()) < 50 and len(x.hyps) >= 10]
 random.seed(0)
 data = random.sample(data, k=100)
 
@@ -33,7 +33,7 @@ FD_COUNTS = [1]
 MASTER_K = 100_000
 
 # Results structure: results_lists[method][metric] = list of {cos, tau, l2, time}
-methods = [f"reinforce_{k}" for k in SAMPLE_COUNTS] + [f"fd_{k}" for k in FD_COUNTS] + ["soft"]
+methods = [f"reinforce_{k}" for k in SAMPLE_COUNTS] + [f"fd_{k}" for k in FD_COUNTS] + ["soft_upper", "soft_center", "soft_lower"]
 results_lists = {method: {m: [] for m in METRICS} for method in methods}
 
 for METRIC in METRICS:
@@ -47,17 +47,23 @@ for METRIC in METRICS:
             hyp_tokens = list(hyp_str)
             ref_tokens = list(ref_str)
             hard_fn = lambda h, r: hard_chrf(h, r, clipped=True)
-            soft_fn = lambda h_prob, r_prob: soft_chrf(h_prob, r_prob, clipped=True)
+            soft_fn_upper = lambda h_prob, r_prob: soft_chrf(h_prob, r_prob, clipped=True, approx="upper")
+            soft_fn_center = lambda h_prob, r_prob: soft_chrf(h_prob, r_prob, clipped=True, approx="center")
+            soft_fn_lower = lambda h_prob, r_prob: soft_chrf(h_prob, r_prob, clipped=True, approx="lower")
             join_str = ""
         else:
             hyp_tokens = tokenize(hyp_str)
             ref_tokens = tokenize(ref_str)
             if METRIC == "bleu":
                 hard_fn = lambda h, r: hard_bleu(h, r, clipped=True)
-                soft_fn = lambda h_prob, r_prob: soft_bleu(h_prob, r_prob, clipped=True)
+                soft_fn_upper = lambda h_prob, r_prob: soft_bleu(h_prob, r_prob, clipped=True, approx="upper")
+                soft_fn_center = lambda h_prob, r_prob: soft_bleu(h_prob, r_prob, clipped=True, approx="center")
+                soft_fn_lower = lambda h_prob, r_prob: soft_bleu(h_prob, r_prob, clipped=True, approx="lower")
             elif METRIC == "rouge":
                 hard_fn = lambda h, r: hard_rouge(h, r, clipped=True)
-                soft_fn = lambda h_prob, r_prob: soft_rouge(h_prob, r_prob, clipped=True)
+                soft_fn_upper = lambda h_prob, r_prob: soft_rouge(h_prob, r_prob, clipped=True, approx="upper")
+                soft_fn_center = lambda h_prob, r_prob: soft_rouge(h_prob, r_prob, clipped=True, approx="center")
+                soft_fn_lower = lambda h_prob, r_prob: soft_rouge(h_prob, r_prob, clipped=True, approx="lower")
             else:
                 raise ValueError(f"Unsupported metric: {METRIC}")
             join_str = " "
@@ -116,17 +122,22 @@ for METRIC in METRICS:
         grad_master = get_reinforce_grad(MASTER_K)
 
         # 2. Analytical Soft Gradient Evaluation
-        start_t = time.perf_counter()
-        soft_score = soft_fn(probs, ref_tensor)
-        soft_score.backward()
-        assert logits.grad is not None
-        grad_soft = logits.grad.clone()
-        logits.grad.zero_()
-        soft_time = time.perf_counter() - start_t
+        def compute_soft(bound_name, soft_fn):
+            start_t = time.perf_counter()
+            soft_score = soft_fn(probs, ref_tensor)
+            soft_score.backward(retain_graph=True)
+            assert logits.grad is not None
+            grad_soft = logits.grad.clone()
+            logits.grad.zero_()
+            soft_time = time.perf_counter() - start_t
 
-        eval_soft = evaluate_grads(grad_master, grad_soft)
-        eval_soft["time"] = soft_time
-        results_lists["soft"][METRIC].append(eval_soft)
+            eval_soft = evaluate_grads(grad_master, grad_soft)
+            eval_soft["time"] = soft_time
+            results_lists[f"soft_{bound_name}"][METRIC].append(eval_soft)
+
+        compute_soft("upper", soft_fn_upper)
+        compute_soft("center", soft_fn_center)
+        compute_soft("lower", soft_fn_lower)
 
         # 3. REINFORCE Gradients Evaluation at different sample counts
         for k in SAMPLE_COUNTS:
@@ -140,7 +151,7 @@ for METRIC in METRICS:
 
         # 4. FD Gradients Evaluation
         def get_fd_grad(K):
-            epsilon = 1
+            epsilon = 10
             grad_fd = torch.zeros_like(logits)
             with torch.no_grad():
                 for t in range(seq_len):
@@ -205,7 +216,7 @@ out_dir = "computed"
 if not os.path.exists(out_dir):
     os.makedirs(out_dir)
 
-toml_path = os.path.join(out_dir, "data_grad_compute.toml")
+toml_path = os.path.join(out_dir, "data_grad.toml")
 with open(toml_path, "w") as f:
     toml.dump(final_results, f)
 

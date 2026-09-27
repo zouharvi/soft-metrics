@@ -61,17 +61,17 @@ def compute_metrics(
 
             if metric_name == "chrf":
                 sv_u = soft_chrf(hyp_tensor, ref_tensor, clipped=True, approx="upper").item()
-                sv_m = soft_chrf(hyp_tensor, ref_tensor, clipped=True, approx="mean").item()
+                sv_m = soft_chrf(hyp_tensor, ref_tensor, clipped=True, approx="center").item()
                 sv_l = soft_chrf(hyp_tensor, ref_tensor, clipped=True, approx="lower").item()
                 hard_val = hard_chrf_expected(hyp_tensor, ref_tensor, samples=hard_samples, clipped=True)
             elif metric_name == "bleu":
                 sv_u = soft_bleu(hyp_tensor, ref_tensor, clipped=True, approx="upper").item()
-                sv_m = soft_bleu(hyp_tensor, ref_tensor, clipped=True, approx="mean").item()
+                sv_m = soft_bleu(hyp_tensor, ref_tensor, clipped=True, approx="center").item()
                 sv_l = soft_bleu(hyp_tensor, ref_tensor, clipped=True, approx="lower").item()
                 hard_val = hard_bleu_expected(hyp_tensor, ref_tensor, samples=hard_samples, clipped=True)
             elif metric_name == "rouge":
                 sv_u = soft_rouge(hyp_tensor, ref_tensor, clipped=True, approx="upper").item()
-                sv_m = soft_rouge(hyp_tensor, ref_tensor, clipped=True, approx="mean").item()
+                sv_m = soft_rouge(hyp_tensor, ref_tensor, clipped=True, approx="center").item()
                 sv_l = soft_rouge(hyp_tensor, ref_tensor, clipped=True, approx="lower").item()
                 hard_val = hard_rouge_expected(hyp_tensor, ref_tensor, samples=hard_samples, clipped=True)
             else:
@@ -94,7 +94,7 @@ def compute_metrics(
     return {
         "hard": [v * 100 for v in hard_vals],
         "upper": [v * 100 for v in soft_vals_upper],
-        "mean": [v * 100 for v in soft_vals_mean],
+        "center": [v * 100 for v in soft_vals_mean],
         "lower": [v * 100 for v in soft_vals_lower],
         "corr_global_u": float(scipy.stats.kendalltau(soft_vals_upper, hard_vals)[0]), # type: ignore
         "corr_global_m": float(scipy.stats.kendalltau(soft_vals_mean, hard_vals)[0]), # type: ignore
@@ -149,7 +149,7 @@ for metric_i, metric in enumerate(metrics):
         ax = axs[metric_i, col]
         
         ax.scatter(res["hard"], res["upper"], color="darkgreen", label="Upper", **SCATTER_KWARGS)
-        ax.scatter(res["hard"], res["mean"], color="darkblue", label="Mean", **SCATTER_KWARGS)
+        ax.scatter(res["hard"], res["center"], color="darkblue", label="Mean", **SCATTER_KWARGS)
         ax.scatter(res["hard"], res["lower"], color="darkred", label="Lower", **SCATTER_KWARGS)
         
         ax.text(0.5, 0.21, f"$\\tau_\\text{{global}}$={res['corr_global_u']:.2f}, $\\tau_\\text{{item}}$={res['corr_item_u']:.2f} (upper)", color="darkgreen", transform=ax.transAxes, **TEXT_KWARGS)

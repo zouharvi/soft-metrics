@@ -8,7 +8,7 @@ import torch
 
 from soft_metrics import utils
 
-APPROX = Literal["upper", "lower", "mean"]
+APPROX = Literal["upper", "lower", "center"]
 
 
 def soft_match(
@@ -16,7 +16,7 @@ def soft_match(
     ref: torch.Tensor, # (len_r, Sigma/Vocab)
     n: int,
     clipped: bool,
-    approx: APPROX = "mean",
+    approx: APPROX = "center",
 ) -> torch.Tensor:
     """
     Differentiable match computation with variable bounding strategy
@@ -58,7 +58,7 @@ def soft_match(
         
         if approx == "lower":
             raw_match_tensor = lb_match
-        elif approx == "mean":
+        elif approx == "center":
             ub_match = torch.minimum(c_h, c_r)
             raw_match_tensor = 0.5 * (ub_match + lb_match)
         else:
@@ -75,7 +75,7 @@ def soft_precision(
     ref: torch.Tensor,
     n: int,
     clipped: bool,
-    approx: APPROX = "mean",
+    approx: APPROX = "center",
 ) -> torch.Tensor:
     if hyp.shape[0] < n:
         return torch.tensor(0.0, device=hyp.device)
@@ -87,7 +87,7 @@ def soft_recall(
     ref: torch.Tensor,
     n: int,
     clipped: bool,
-    approx: APPROX = "mean",
+    approx: APPROX = "center",
 ) -> torch.Tensor:
     if ref.shape[0] < n:
         return torch.tensor(0.0, device=hyp.device)
@@ -100,7 +100,7 @@ def soft_chrf(
     N: int = 6,
     beta: float = 2.0,
     clipped: bool = True,
-    approx: APPROX = "mean",
+    approx: APPROX = "center",
 ) -> torch.Tensor:
     precisions_sum = torch.tensor(0.0, device=hyp.device, dtype=hyp.dtype)
     recalls_sum = torch.tensor(0.0, device=hyp.device, dtype=hyp.dtype)
@@ -289,7 +289,7 @@ def soft_rouge(
     ref: torch.Tensor,
     n: int = 1,
     clipped: bool = True,
-    approx: APPROX = "mean",
+    approx: APPROX = "center",
 ) -> torch.Tensor:
     return soft_recall(hyp, ref, n=n, clipped=clipped, approx=approx)
 
@@ -341,7 +341,7 @@ def soft_bleu(
     ref: torch.Tensor,
     N: int = 4,
     clipped: bool = True,
-    approx: APPROX = "mean",
+    approx: APPROX = "center",
 ) -> torch.Tensor:
     len_h = hyp.shape[0]
     len_r = ref.shape[0]
