@@ -2,6 +2,7 @@ import statistics
 from typing import NamedTuple
 
 import torch
+from collections.abc import Sequence
 
 
 class Item(NamedTuple):
@@ -115,3 +116,48 @@ def tokenize(x: str) -> list[str]:
     Tokenize a string into a list of tokens.
     """
     return x.split()
+
+def plot_probability_sequences(
+    probabilities: list[torch.Tensor],
+    labels: list[Sequence[str]] | None = None,
+    titles: list[str] | None = None,
+    show: bool = True,
+):
+    """Plot token and corresponding character probabilities as heatmaps.
+
+    Rows represent sequence positions and columns represent vocabulary entries.
+    The function returns ``(figure, axes)`` so callers can further customize or
+    save the plot. Matplotlib is imported lazily to keep plotting optional.
+    """
+    if not all([probs.ndim == 2 for probs in probabilities]):
+        raise ValueError("all probability tensors must be two-dimensional")
+    for probs, lab in zip(probabilities,labels):
+        if len(lab)!=probs.shape[1]:
+            raise ValueError("labels must match the probablity dist vocabulary size")
+
+    import matplotlib.pyplot as plt
+
+    figure, axes = plt.subplots(1, len(probabilities), figsize=(9*len(probabilities), 6), constrained_layout=True)
+    plots = []
+    for i in range(len(probabilities)):
+        plots.append((axes[i], probabilities[i], labels[i], titles[i]))
+    for axis, values, labels, title in plots:
+        image = axis.imshow(
+            values.detach().cpu().numpy(),
+            aspect="auto",
+            interpolation="nearest",
+            vmin=0.0,
+            vmax=1.0,
+            cmap="viridis",
+        )
+        axis.set_title(title)
+        axis.set_xlabel("Vocabulary")
+        axis.set_ylabel("Sequence position")
+        axis.set_yticks(range(values.shape[0]))
+        if labels is not None:
+            axis.set_xticks(range(len(labels)), labels, rotation=45, ha="right")
+        figure.colorbar(image, ax=axis, label="Probability")
+
+    if show:
+        plt.show()
+    return figure, axes
