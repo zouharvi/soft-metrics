@@ -30,7 +30,7 @@ from soft_metrics.compute_others import (
 data = get_data_raw()
 data = [x for x in data if len(x.ref.split()) >= 10 and len(x.ref.split()) < 50 and len(x.hyps) >= 10]
 random.seed(0)
-data = random.sample(data, k=1)
+data = random.sample(data, k=100)
 
 METRICS = ["chrf", "bleu", "rouge"]
 SAMPLE_COUNTS = [1, 100, 1_000, 10_000]
