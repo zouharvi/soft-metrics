@@ -63,6 +63,17 @@ def get_data_raw() -> list[Item]:
     return data_items
 
 
+def get_data_default() -> list[Item]:
+    data = get_data_raw()
+    # reference length at least 10 words for stability
+    data = [
+        x
+        for x in data
+        if len(x.ref.split()) >= 10 and len(x.ref.split()) < 50 and len(x.hyps) >= 10
+    ]
+    return data
+
+
 def evaluate_ordering(
     basic_chrf: list[list[float]], diff_chrf: list[list[float]]
 ) -> float:

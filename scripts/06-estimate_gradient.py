@@ -25,16 +25,10 @@ from soft_metrics.compute_others import (
     soft_bleu_lower_zhukov,
     soft_bleu_wang,
 )
-from soft_metrics.utils import get_data_raw, tokenize
+from soft_metrics.utils import get_data_default, tokenize
 
-data = get_data_raw()
-data = [
-    x
-    for x in data
-    if len(x.ref.split()) >= 10 and len(x.ref.split()) < 50 and len(x.hyps) >= 10
-]
+data = random.Random(0).sample(get_data_default(), k=10)
 random.seed(0)
-data = random.sample(data, k=100)
 
 METRICS = ["chrf", "bleu", "rouge"]
 SAMPLE_COUNTS = [1, 100, 1_000, 10_000]
