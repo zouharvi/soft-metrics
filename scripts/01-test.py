@@ -13,8 +13,8 @@ hyp_tok = tokenize(hyp_str)
 ref_tok = tokenize(ref_str)
 
 hypref_tensor = str_to_tensor(hyp_tok + ref_tok)
-hyp_tensor = hypref_tensor[:len(hyp_tok)]
-ref_tensor = hypref_tensor[len(hyp_tok):]
+hyp_tensor = hypref_tensor[: len(hyp_tok)]
+ref_tensor = hypref_tensor[len(hyp_tok) :]
 
 print("Soft BLEU:", soft_bleu(hyp_tensor, ref_tensor).item())
 print("Hard BLEU:", hard_bleu(hyp_str, ref_str))

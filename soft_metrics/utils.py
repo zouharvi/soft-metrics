@@ -8,7 +8,7 @@ import torch
 class Item(NamedTuple):
     ref: str
     hyps: list[str]
-     
+
 
 def get_data_raw() -> list[Item]:
     import contextlib
@@ -20,7 +20,7 @@ def get_data_raw() -> list[Item]:
     import requests
 
     # TODO: change to some more standard texts
-    with contextlib.chdir(os.path.dirname(__file__)+"/.."):
+    with contextlib.chdir(os.path.dirname(__file__) + "/.."):
         os.makedirs("data", exist_ok=True)
         if not os.path.exists("data/wmt26-pearmut.json"):
             print("Downloading WMT26 pearmut campaign sources...")
@@ -31,13 +31,13 @@ def get_data_raw() -> list[Item]:
             with zipfile.ZipFile("data/campaign_sources.zip", "r") as zip_ref:
                 zip_ref.extractall("data")
             data = []
-            for fname in  glob.glob("data/*.json"):
+            for fname in glob.glob("data/*.json"):
                 with open(fname, "r") as f:
                     data.extend(json.load(f)["data"])
                 # remove file
                 os.remove(fname)
             os.remove("data/campaign_sources.zip")
-                
+
             data_items = []
             for item in [item for doc in data for item in doc]:
                 hyps = item["tgt"]
@@ -51,14 +51,21 @@ def get_data_raw() -> list[Item]:
                 data_items.append(Item(ref=ref, hyps=hyps))
 
             with open("data/wmt26-pearmut.json", "w") as f:
-                json.dump([item._asdict() for item in data_items], f, indent=2, ensure_ascii=False)
+                json.dump(
+                    [item._asdict() for item in data_items],
+                    f,
+                    indent=2,
+                    ensure_ascii=False,
+                )
 
         with open("data/wmt26-pearmut.json", "r") as f:
             data_items = [Item(**item) for item in json.load(f)]
     return data_items
 
 
-def evaluate_ordering(basic_chrf: list[list[float]], diff_chrf: list[list[float]]) -> float:
+def evaluate_ordering(
+    basic_chrf: list[list[float]], diff_chrf: list[list[float]]
+) -> float:
     """
     Compute average correlation.
     """
@@ -69,7 +76,9 @@ def evaluate_ordering(basic_chrf: list[list[float]], diff_chrf: list[list[float]
 
     corrs = []
     for basic_line, diff_line in zip(basic_chrf, diff_chrf):
-        assert len(basic_line) == len(diff_line), "Different number of targets in an item"
+        assert len(basic_line) == len(diff_line), (
+            "Different number of targets in an item"
+        )
         # TODO: handles constant lines
         basic_constant = len(set(basic_line)) == 1
         diff_constant = len(set(diff_line)) == 1
@@ -85,9 +94,7 @@ def evaluate_ordering(basic_chrf: list[list[float]], diff_chrf: list[list[float]
     return statistics.mean(corrs)
 
 
-def str_to_tensor(
-    x: str | list[str]
-) -> torch.Tensor:
+def str_to_tensor(x: str | list[str]) -> torch.Tensor:
     """
     Convert a string to a one-hot tensor based on the observed Sigma/Vocab.
     """
@@ -101,14 +108,16 @@ def str_to_tensor(
 
 
 def sample_str_distribution(
-    x: torch.Tensor, # (len, Sigma/Vocab)
+    x: torch.Tensor,  # (len, Sigma/Vocab)
 ) -> str:
-    return "".join([
-        # this will create random Unicode characters for large vocab size
-        # but as long as they're unique, it's fine
-        chr(ord("a") + i)
-        for i in  torch.multinomial(x, num_samples=1).squeeze(-1)
-    ])
+    return "".join(
+        [
+            # this will create random Unicode characters for large vocab size
+            # but as long as they're unique, it's fine
+            chr(ord("a") + i)
+            for i in torch.multinomial(x, num_samples=1).squeeze(-1)
+        ]
+    )
 
 
 def tokenize(x: str) -> list[str]:
@@ -116,6 +125,7 @@ def tokenize(x: str) -> list[str]:
     Tokenize a string into a list of tokens.
     """
     return x.split()
+
 
 def plot_probability_sequences(
     probabilities: list[torch.Tensor],
@@ -132,13 +142,20 @@ def plot_probability_sequences(
     if not all(probs.ndim == 2 for probs in probabilities):
         raise ValueError("all probability tensors must be two-dimensional")
     if labels is not None:
-        for probs, lab in zip(probabilities,labels):
-            if len(lab)!=probs.shape[1]:
-                raise ValueError("labels must match the probablity dist vocabulary size")
+        for probs, lab in zip(probabilities, labels):
+            if len(lab) != probs.shape[1]:
+                raise ValueError(
+                    "labels must match the probablity dist vocabulary size"
+                )
 
     import matplotlib.pyplot as plt
 
-    figure, axes = plt.subplots(1, len(probabilities), figsize=(9*len(probabilities), 6), constrained_layout=True)
+    figure, axes = plt.subplots(
+        1,
+        len(probabilities),
+        figsize=(9 * len(probabilities), 6),
+        constrained_layout=True,
+    )
     plots = []
     for i in range(len(probabilities)):
         lab = labels[i] if labels is not None else None
