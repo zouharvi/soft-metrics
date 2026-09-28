@@ -155,7 +155,7 @@ for METRIC in METRICS:
         grad_master = get_reinforce_grad(MASTER_K)
 
         # 2. Analytical Soft Gradient Evaluation
-        def compute_soft(method_name, soft_fn):
+        def compute_soft(bound_name, soft_fn):
             start_t = time.perf_counter()
             soft_score = soft_fn(probs, ref_tensor)
             soft_score.backward(retain_graph=True)
@@ -166,11 +166,11 @@ for METRIC in METRICS:
 
             eval_soft = evaluate_grads(grad_master, grad_soft)
             eval_soft["time"] = soft_time
-            results_lists[method_name][METRIC].append(eval_soft)
+            results_lists[f"soft_{bound_name}"][METRIC].append(eval_soft)
 
-        compute_soft("soft_upper", soft_fn_upper)
-        compute_soft("soft_center", soft_fn_center)
-        compute_soft("soft_lower", soft_fn_lower)
+        compute_soft("upper", soft_fn_upper)
+        compute_soft("center", soft_fn_center)
+        compute_soft("lower", soft_fn_lower)
         if METRIC == "bleu":
             compute_soft("zhukov", soft_bleu_lower_zhukov)
             compute_soft("casas", soft_bleu_casas)
@@ -266,10 +266,7 @@ final_results = {}
 for method in methods:
     final_results[method] = {}
     for metric in METRICS:
-        if results_lists[method][metric]:
-            final_results[method][metric] = avg_dicts(results_lists[method][metric])
-    if not final_results[method]:
-        del final_results[method]
+        final_results[method][metric] = avg_dicts(results_lists[method][metric])
 
 out_dir = "computed"
 if not os.path.exists(out_dir):
