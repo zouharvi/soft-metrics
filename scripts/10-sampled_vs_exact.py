@@ -1,9 +1,12 @@
 from collections import defaultdict
 import argparse
 from statistics import mean
+from time import perf_counter
 from typing import Tuple
 import torch
 import torch.nn.functional as F
+import tqdm
+
 
 from soft_metrics.subword_to_char_seqs import (
     efficient_subword_to_char,
@@ -90,15 +93,15 @@ def prepare_wmt(limit=None, seed=0):
         yield probs, vocabulary_tokens
 
 
-def position_kl(res_approx, res_exact, epsilon=1e-8):
-    """Mean KL(approx || exact), including the probability a position is absent.
+def position_kl(input_t:torch.Tensor, target_t:torch.Tensor, epsilon=1e-8)->torch.Tensor:
+    """Mean KL(target || input), including the probability a position is absent.
 
     Inputs must be unconditional character masses (normalize=False). Symmetric
     smoothing makes the reported KL finite even for an unobserved MC category.
     """
-    max_length = max(res_approx.shape[0], res_exact.shape[0])
+    max_length = max(input_t.shape[0], target_t.shape[0])
     if max_length == 0:
-        return res_approx.sum() * 0
+        return input.sum() * 0
 
     def distribution(values):
         values = F.pad(values, (0, 0, 0, max_length - values.shape[0]))
@@ -106,9 +109,9 @@ def position_kl(res_approx, res_exact, epsilon=1e-8):
         values = torch.cat((values, absent), dim=-1) + epsilon
         return values / values.sum(-1, keepdim=True)
 
-    approx = distribution(res_approx)
-    exact = distribution(res_exact)
-    return F.kl_div(exact.log(), approx, reduction="batchmean")
+    input_prob = distribution(input_t)
+    target_prob = distribution(target_t)
+    return F.kl_div(target_prob.log(), input_prob, reduction="batchmean")
 
 
 if __name__ == "__main__":
@@ -124,9 +127,12 @@ if __name__ == "__main__":
     data_samples = prepare_wmt(limit=args.limit, seed=args.seed)
     generator = torch.Generator().manual_seed(args.seed)
 
-    kl_divs = torch.tensor([0.0])
+    kl_divs = 0.0
     n_samples = 0
-    for data_sample in data_samples:
+    sampling_seconds = 0.0
+    conversion_seconds = 0.0
+
+    for data_sample in tqdm.tqdm(data_samples):
 
         probabilities, vocabulary_tokens = data_sample[0], data_sample[1]
 
@@ -142,9 +148,11 @@ if __name__ == "__main__":
         ]
 
         # sampling
+        sampling_start = perf_counter()
         sampled_lattices = top_p_sample_sequences(
             probabilities, 1.0, args.samples, eos_token_id=0, generator=generator
         )
+        sampling_end = perf_counter()
 
         res_approx = efficient_subword_to_char(
             probabilities,
@@ -153,6 +161,9 @@ if __name__ == "__main__":
             len(vocabulary_chars),
             normalize=False,
         )
+        conversion_end = perf_counter()
+        sampling_seconds += sampling_end - sampling_start
+        conversion_seconds += conversion_end - sampling_end
 
         # exact
         res_dp = naive_subword_to_char(
@@ -164,15 +175,8 @@ if __name__ == "__main__":
             eos_token_id=0,
         )
 
-        max_char_length = max(res_approx.shape[0], res_dp.shape[0])
-        res_approx = torch.nn.functional.pad(
-            res_approx, (0, 0, 0, max_char_length - res_approx.shape[0])
-        )
-        res_dp = torch.nn.functional.pad(
-            res_dp, (0, 0, 0, max_char_length - res_dp.shape[0])
-        )
         kl = position_kl(res_approx, res_dp)
-        kl_divs+=kl
+        kl_divs += kl.item()
         n_samples+=1
 
         # plot_probability_sequences(
@@ -184,4 +188,15 @@ if __name__ == "__main__":
         #         "Exact Char Probability",
         #     ],
         # )
-    print("Mean KL(approx||DP): ", kl_divs/n_samples)
+    if n_samples:
+        print("Mean KL(DP||sampled): ", kl_divs / n_samples)
+    else:
+        print("No data points processed.")
+    print(f"Performance over {n_samples} data points (CPU wall time):")
+    for label, seconds in (
+        ("Path sampling", sampling_seconds),
+        ("Approximate character conversion", conversion_seconds),
+        ("Total sampling pipeline", sampling_seconds + conversion_seconds),
+    ):
+        average_ms = 1000 * seconds / n_samples if n_samples else 0.0
+        print(f"  {label}: {seconds:.3f} s total, {average_ms:.3f} ms/data point")
