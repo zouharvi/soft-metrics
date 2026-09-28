@@ -137,6 +137,13 @@ def tokenize(x: str) -> list[str]:
     """
     return x.split()
 
+def seq_to_tensor(seq:list[str], vocab: dict) -> torch.Tensor:
+    vocab_size = len(vocab)
+    
+    t = torch.zeros(len(seq), vocab_size)
+    for i, tok in enumerate(seq):
+        t[i, vocab[tok]] = 1.0
+    return t
 
 def plot_probability_sequences(
     probabilities: list[torch.Tensor],
