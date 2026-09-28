@@ -3,9 +3,11 @@ Strategies for going from sequences of subword probabilities from model output t
 """
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from soft_metrics.utils import plot_probability_sequences
 
 import torch
+
+from soft_metrics.utils import plot_probability_sequences
+
 
 def naive_subword_to_char(
     probabilities: torch.Tensor,

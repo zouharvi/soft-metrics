@@ -1,8 +1,8 @@
 import statistics
+from collections.abc import Sequence
 from typing import NamedTuple
 
 import torch
-from collections.abc import Sequence
 
 
 class Item(NamedTuple):
@@ -129,19 +129,23 @@ def plot_probability_sequences(
     The function returns ``(figure, axes)`` so callers can further customize or
     save the plot. Matplotlib is imported lazily to keep plotting optional.
     """
-    if not all([probs.ndim == 2 for probs in probabilities]):
+    if not all(probs.ndim == 2 for probs in probabilities):
         raise ValueError("all probability tensors must be two-dimensional")
-    for probs, lab in zip(probabilities,labels):
-        if len(lab)!=probs.shape[1]:
-            raise ValueError("labels must match the probablity dist vocabulary size")
+    if labels is not None:
+        for probs, lab in zip(probabilities,labels):
+            if len(lab)!=probs.shape[1]:
+                raise ValueError("labels must match the probablity dist vocabulary size")
 
     import matplotlib.pyplot as plt
 
     figure, axes = plt.subplots(1, len(probabilities), figsize=(9*len(probabilities), 6), constrained_layout=True)
     plots = []
     for i in range(len(probabilities)):
-        plots.append((axes[i], probabilities[i], labels[i], titles[i]))
-    for axis, values, labels, title in plots:
+        lab = labels[i] if labels is not None else None
+        tit = titles[i] if titles is not None else None
+        ax = axes[i] if len(probabilities) > 1 else axes
+        plots.append((ax, probabilities[i], lab, tit))
+    for axis, values, ax_labels, title in plots:
         image = axis.imshow(
             values.detach().cpu().numpy(),
             aspect="auto",
@@ -154,8 +158,8 @@ def plot_probability_sequences(
         axis.set_xlabel("Vocabulary")
         axis.set_ylabel("Sequence position")
         axis.set_yticks(range(values.shape[0]))
-        if labels is not None:
-            axis.set_xticks(range(len(labels)), labels, rotation=45, ha="right")
+        if ax_labels is not None:
+            axis.set_xticks(range(len(ax_labels)), ax_labels, rotation=45, ha="right")
         figure.colorbar(image, ax=axis, label="Probability")
 
     if show:

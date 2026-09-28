@@ -1,5 +1,6 @@
 import torch
-from soft_chrf.compute import soft_chrf
+
+from soft_metrics.compute import soft_chrf
 
 
 class NeuralNetwork(torch.nn.Module):
@@ -25,9 +26,11 @@ def train(
           loss_fn, 
           loss_coef:float = 1.0, 
           steps:int=200, 
-          loss_kwargs:dict={},
+          loss_kwargs:dict | None=None,
           explicit_one_hot:bool=False
           ):
+    if loss_kwargs is None:
+        loss_kwargs = {}
     model = NeuralNetwork()
     opt = torch.optim.Adam(model.parameters(), lr=0.0001)
 

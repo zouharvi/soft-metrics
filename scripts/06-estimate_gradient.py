@@ -20,12 +20,12 @@ from soft_metrics.compute import (
     soft_chrf,
     soft_rouge,
 )
-from soft_metrics.utils import get_data_raw, tokenize
 from soft_metrics.compute_others import (
-    soft_bleu_lower_zhukov,
     soft_bleu_casas,
+    soft_bleu_lower_zhukov,
     soft_bleu_wang,
 )
+from soft_metrics.utils import get_data_raw, tokenize
 
 data = get_data_raw()
 data = [x for x in data if len(x.ref.split()) >= 10 and len(x.ref.split()) < 50 and len(x.hyps) >= 10]
