@@ -40,6 +40,7 @@ results = {}
 def get_mae(a, b):
     return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
 
+
 def mean_and_ci(values):
     n = len(values)
     if n > 1:
@@ -49,6 +50,7 @@ def mean_and_ci(values):
     elif n == 1:
         return float(values[0]), 0.0
     return 0.0, 0.0
+
 
 def compute_correlations(metric_name, hyp_type, ref_type):
     print(
@@ -90,23 +92,26 @@ def compute_correlations(metric_name, hyp_type, ref_type):
                 sv_u = soft_chrf(hyp_tensor, ref_tensor, approx="upper").item() * 100
                 sv_m = soft_chrf(hyp_tensor, ref_tensor, approx="center").item() * 100
                 sv_l = soft_chrf(hyp_tensor, ref_tensor, approx="lower").item() * 100
-                hard_val = hard_chrf_expected(
-                    hyp_tensor, ref_tensor, samples=hard_samples
-                ) * 100
+                hard_val = (
+                    hard_chrf_expected(hyp_tensor, ref_tensor, samples=hard_samples)
+                    * 100
+                )
             elif metric_name == "rouge":
                 sv_u = soft_rouge(hyp_tensor, ref_tensor, approx="upper").item() * 100
                 sv_m = soft_rouge(hyp_tensor, ref_tensor, approx="center").item() * 100
                 sv_l = soft_rouge(hyp_tensor, ref_tensor, approx="lower").item() * 100
-                hard_val = hard_rouge_expected(
-                    hyp_tensor, ref_tensor, samples=hard_samples
-                ) * 100
+                hard_val = (
+                    hard_rouge_expected(hyp_tensor, ref_tensor, samples=hard_samples)
+                    * 100
+                )
             elif metric_name == "bleu":
                 sv_u = soft_bleu(hyp_tensor, ref_tensor, approx="upper").item() * 100
                 sv_m = soft_bleu(hyp_tensor, ref_tensor, approx="center").item() * 100
                 sv_l = soft_bleu(hyp_tensor, ref_tensor, approx="lower").item() * 100
-                hard_val = hard_bleu_expected(
-                    hyp_tensor, ref_tensor, samples=hard_samples
-                ) * 100
+                hard_val = (
+                    hard_bleu_expected(hyp_tensor, ref_tensor, samples=hard_samples)
+                    * 100
+                )
 
                 v_z = soft_bleu_lower_zhukov(hyp_tensor, ref_tensor).item() * 100
                 v_c = soft_bleu_casas(hyp_tensor, ref_tensor).item() * 100
@@ -135,7 +140,7 @@ def compute_correlations(metric_name, hyp_type, ref_type):
         corr_item_u.append(scipy.stats.kendalltau(soft_item_u, hard_item_local)[0])
         corr_item_m.append(scipy.stats.kendalltau(soft_item_m, hard_item_local)[0])
         corr_item_l.append(scipy.stats.kendalltau(soft_item_l, hard_item_local)[0])
-        
+
         l1_item_u.append(get_mae(soft_item_u, hard_item_local))
         l1_item_m.append(get_mae(soft_item_m, hard_item_local))
         l1_item_l.append(get_mae(soft_item_l, hard_item_local))
