@@ -9,6 +9,64 @@ import torch
 
 from soft_metrics.utils import plot_probability_sequences
 
+
+def tokens_to_char_dp(
+    probabilities: torch.Tensor,
+    sampled_paths: list[torch.Tensor],
+    token_to_char_ids: Mapping[int, Sequence[int]] | Sequence[Sequence[int]],
+    character_vocab_size: int,
+    normalize: bool = True,
+    eos_token_id: int | None = None,
+) -> torch.Tensor:
+    """Compute character probabilities over all token sequences using DP.
+
+    ``sampled_paths`` is unused, but kept for compatibility with tok_to_char.
+    When ``eos_token_id`` is supplied, its characters are emitted and that path
+    stops. ``normalize=False`` retains position-existence probabilities.
+    """
+    if probabilities.ndim != 2:
+        raise ValueError("probabilities must have shape (L, vocabulary_size)")
+    if not torch.is_floating_point(probabilities):
+        raise TypeError("probabilities must be a floating-point tensor")
+    if isinstance(character_vocab_size, bool) or character_vocab_size < 1:
+        raise ValueError("character_vocab_size must be a positive integer")
+    try:
+        tokens = [tuple(token_to_char_ids[i]) for i in range(probabilities.shape[1])]
+    except (KeyError, IndexError, TypeError) as error:
+        raise ValueError("token_to_char_ids must define every token ID") from error
+    if any(c < 0 or c >= character_vocab_size for token in tokens for c in token):
+        raise ValueError(
+            "token_to_char_ids contains a character outside the vocabulary"
+        )
+
+    max_token_len = max(map(len, tokens), default=0)
+    max_len = probabilities.shape[0] * max_token_len
+
+    dp = probabilities.new_zeros(max_len + 1)
+    dp[0] = 1.0
+
+    char_probs = probabilities.new_zeros((max_len, character_vocab_size))
+
+    for step_idx, step in enumerate(probabilities):
+        new_dp = torch.zeros_like(dp)
+        # All possible start positions after the preceding token steps.
+        num_starts = step_idx * max_token_len + 1
+        for token_id, token in enumerate(tokens):
+            mass = dp[:num_starts] * step[token_id]
+            for offset, char_id in enumerate(token):
+                char_probs[offset : offset + num_starts, char_id] += mass
+            if token_id != eos_token_id:
+                new_dp[len(token) : len(token) + num_starts] += mass
+
+        dp = new_dp
+
+    if normalize:
+        row_mass = char_probs.sum(dim=1, keepdim=True)
+        char_probs = char_probs / torch.where(row_mass > 0, row_mass, 1)
+
+    return char_probs
+
+
 def _top_p_distribution(
     distribution: torch.Tensor, p: float
 ) -> tuple[torch.Tensor, torch.Tensor]:
@@ -304,7 +362,7 @@ def main():
 
     sampled_lattices = top_p_sample_sequences(probabilities, 0.9, 100, eos_token_id=0)
 
-    res = naive_subword_to_char(
+    res = tokens_to_char_dp(
         probabilities,
         sampled_lattices,
         tok_to_char_vocab_mapping,
