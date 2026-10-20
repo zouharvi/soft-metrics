@@ -5,6 +5,9 @@ computed/
 *.log
 *.out
 
+# added by maike
+myjob.sh
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]

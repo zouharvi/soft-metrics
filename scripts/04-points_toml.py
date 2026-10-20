@@ -1,6 +1,5 @@
 import os
 import random
-import statistics
 
 import scipy.stats
 import toml
@@ -22,7 +21,7 @@ from soft_metrics.compute_others import (
     soft_bleu_lower_zhukov,
     soft_bleu_wang,
 )
-from soft_metrics.utils import get_data_default, str_to_tensor
+from soft_metrics.utils import get_data_default, mean_and_ci, str_to_tensor
 
 data = random.Random(0).sample(get_data_default(), k=10)
 random.seed(0)
@@ -39,17 +38,6 @@ results = {}
 
 def get_mae(a, b):
     return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
-
-
-def mean_and_ci(values):
-    n = len(values)
-    if n > 1:
-        se = scipy.stats.sem(values)
-        t_crit = scipy.stats.t.ppf(0.975, n - 1)
-        return float(statistics.mean(values)), float(se * t_crit)
-    elif n == 1:
-        return float(values[0]), 0.0
-    return 0.0, 0.0
 
 
 def compute_correlations(metric_name, hyp_type, ref_type):

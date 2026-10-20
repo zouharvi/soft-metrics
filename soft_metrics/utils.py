@@ -105,14 +105,28 @@ def evaluate_ordering(
     return statistics.mean(corrs)
 
 
-def str_to_tensor(x: str | list[str]) -> torch.Tensor:
+def mean_and_ci(values):
+    import scipy.stats
+
+    n = len(values)
+    if n > 1:
+        se = scipy.stats.sem(values)
+        t_crit = scipy.stats.t.ppf(0.975, n - 1)
+        return float(statistics.mean(values)), float(se * t_crit)
+    elif n == 1:
+        return float(values[0]), 0.0
+    return 0.0, 0.0
+
+
+def str_to_tensor(
+    x: str | list[str], vocab: Sequence[str] | None = None
+) -> torch.Tensor:
     """
     Convert a string to a one-hot tensor based on the observed Sigma/Vocab.
     """
 
-    vocab = set(x)
-    tensor = torch.zeros((len(x), len(vocab)))
-    vocab_to_i = {c: i for i, c in enumerate(vocab)}
+    vocab_to_i = {c: i for i, c in enumerate(set(x) if vocab is None else vocab)}
+    tensor = torch.zeros((len(x), len(vocab_to_i)))
     for i, c in enumerate(x):
         tensor[i, vocab_to_i[c]] = 1.0
     return tensor

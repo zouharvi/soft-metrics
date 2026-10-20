@@ -1,4 +1,5 @@
 import collections
+import functools
 import math
 import statistics
 from collections.abc import Callable
@@ -136,6 +137,11 @@ def soft_chrf(
     return f_score
 
 
+@functools.lru_cache(maxsize=4096)
+def ngram_counts(x: tuple[str, ...], n: int) -> collections.Counter:
+    return collections.Counter(x[i : i + n] for i in range(len(x) - n + 1))
+
+
 def hard_match(
     hyp: str | list[str],
     ref: str | list[str],
@@ -146,13 +152,8 @@ def hard_match(
     if len(hyp) < n or len(ref) < n:
         return 0.0
 
-    # generate n-grams for reference and hypothesis
-    ref_ngrams = [tuple(ref[i : i + n]) for i in range(len(ref) - n + 1)]
-    hyp_ngrams = [tuple(hyp[i : i + n]) for i in range(len(hyp) - n + 1)]
-
-    # count n-grams
-    ref_counts = collections.Counter(ref_ngrams)
-    hyp_counts = collections.Counter(hyp_ngrams)
+    ref_counts = ngram_counts(tuple(ref), n)
+    hyp_counts = ngram_counts(tuple(hyp), n)
 
     if clipped:
         return sum(min(ref_counts[ng], hyp_counts[ng]) for ng in hyp_counts)
@@ -206,8 +207,11 @@ def hard_chrf(
     recalls_sum = 0.0
 
     for n in range(1, N + 1):
-        precisions_sum += hard_precision(hyp, ref, n=n, clipped=clipped)
-        recalls_sum += hard_recall(hyp, ref, n=n, clipped=clipped)
+        match = hard_match(hyp, ref, n=n, clipped=clipped)
+        if len(hyp) >= n:
+            precisions_sum += match / (len(hyp) - n + 1)
+        if len(ref) >= n:
+            recalls_sum += match / (len(ref) - n + 1)
 
     avg_precision = precisions_sum / N
     avg_recall = recalls_sum / N
@@ -239,6 +243,22 @@ def hard_metric_expected(
         ref_str = utils.sample_str_distribution(ref)
         metrics.append(metric_fn(hyp_str, ref_str, **kwargs))
     return statistics.mean(metrics)
+
+
+def reinforce_grad(
+    probs: torch.Tensor,
+    reward_fn: Callable[[torch.Tensor], float],
+    samples: int,
+) -> torch.Tensor:
+    with torch.no_grad():
+        sampled = torch.multinomial(probs, samples, replacement=True).T
+        rewards = torch.tensor([reward_fn(s) for s in sampled])
+        sampled_one_hot = torch.nn.functional.one_hot(
+            sampled, num_classes=probs.shape[1]
+        ).float()
+        return (
+            (rewards - rewards.mean()).view(samples, 1, 1) * (sampled_one_hot - probs)
+        ).mean(dim=0)
 
 
 def hard_chrf_expected(
