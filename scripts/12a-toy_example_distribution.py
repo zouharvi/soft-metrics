@@ -25,6 +25,31 @@ BASELINE_METHODS = {
     "random": ["reinforce_10", "reinforce_100", "reinforce_1000"],
     "reorder": ["ce"],
 }
+METHOD_STYLES = {
+    "soft_upper": ("Soft ChrF (upper)", "darkgreen", "-"),
+    "soft_center": ("Soft ChrF (center)", "darkblue", "-"),
+    "soft_lower": ("Soft ChrF (lower)", "darkred", "-"),
+    "reinforce_10": ("REINFORCE ×10", "#fdd0a2", "--"),
+    "reinforce_100": ("REINFORCE ×100", "#fd8d3c", "--"),
+    "reinforce_1000": ("REINFORCE ×1k", "#e6550d", "--"),
+    "ce": ("Cross-entropy", "black", "--"),
+}
+PLOTS = {
+    "plot_start_random_distribution": (
+        "random",
+        [("step", "chrf_argmax"), ("time", "chrf_argmax")],
+    ),
+    "plot_start_reordered_reference": (
+        "reorder",
+        [("step", "chrf_argmax"), ("step", "changed")],
+    ),
+}
+AXIS_LABELS = {
+    "step": "Step",
+    "time": "Time (s)",
+    "chrf_argmax": r"hard-ChrF $\uparrow$",
+    "changed": "Changed characters",
+}
 CURVE_KEYS = ["time", "chrf_argmax", "chrf_expected", "changed"]
 ITEM_KEYS = ["hyp", "steps_to_threshold", "time_to_threshold"]
 
@@ -44,7 +69,7 @@ def optimize(
     logits = logits.clone().requires_grad_(True)
     opt = torch.optim.Adam([logits], lr=args.lr)
     start = decode(logits.argmax(-1).tolist(), vocab)
-    history = {key: [] for key in CURVE_KEYS}
+    history: dict = {key: [] for key in CURVE_KEYS}
     elapsed = 0.0
 
     def record() -> str:
@@ -147,7 +172,7 @@ def run(data: list[Item], methods: dict[str, list[str]], args: argparse.Namespac
             )
         )
 
-    results = {
+    results: dict = {
         "items": {
             "ref": [o["ref"] for o in outputs],
             "start": [o["start"] for o in outputs],
@@ -161,48 +186,53 @@ def run(data: list[Item], methods: dict[str, list[str]], args: argparse.Namespac
     return results
 
 
-def plot_curve(ax, x: list, res: dict, key: str, label: str):
+def plot_curve(ax, x: list, res: dict, key: str, method: str):
+    label, color, linestyle = METHOD_STYLES[method]
     mean = torch.tensor(res[key])
     ci = torch.tensor(res[f"{key}_ci"])
-    ax.plot(x, mean, label=label)
-    ax.fill_between(x, mean - ci, mean + ci, alpha=0.2, linewidth=0)
+    ax.plot(x, mean, label=label, color=color, linestyle=linestyle)
+    ax.fill_between(x, mean - ci, mean + ci, color=color, alpha=0.2, linewidth=0)
 
 
 def plot(results: dict, args: argparse.Namespace):
-    steps = list(range(0, args.steps + 1, args.eval_every))
+    num_evals = len(next(iter(results["random"].values()))["chrf_argmax"])
+    steps = [i * args.eval_every for i in range(num_evals)]
     plt.rcParams["font.family"] = "serif"
-    _, axs = plt.subplots(1, 4, figsize=(14, 3))
-    for method, res in results["random"].items():
-        plot_curve(axs[0], steps, res, "chrf_argmax", method)
-        plot_curve(axs[1], res["time"], res, "chrf_argmax", method)
-    for method, res in results["reorder"].items():
-        plot_curve(axs[2], steps, res, "chrf_argmax", method)
-        plot_curve(axs[3], steps, res, "changed", method)
+    for name, (setting, panels) in PLOTS.items():
+        fig, axs = plt.subplots(1, len(panels), figsize=(7, 3.4), layout="constrained")
+        for ax, (x_key, y_key) in zip(axs, panels):
+            for method in [m for m in METHOD_STYLES if m in results[setting]]:
+                res = results[setting][method]
+                plot_curve(
+                    ax, steps if x_key == "step" else res[x_key], res, y_key, method
+                )
+            if x_key == "time":
+                ax.set_xscale("log")
+            ax.set_xlabel(AXIS_LABELS[x_key])
+            ax.set_ylabel(AXIS_LABELS[y_key])
+            ax.spines[["top", "right"]].set_visible(False)
 
-    axs[1].set_xscale("log")
-    for ax, xlabel, ylabel in zip(
-        axs,
-        ["Step", "Time (s)", "Step", "Step"],
-        [r"hard-ChrF $\uparrow$"] * 3 + ["Changed characters"],
-    ):
-        ax.set_xlabel(xlabel)
-        ax.set_ylabel(ylabel)
-        ax.spines[["top", "right"]].set_visible(False)
-    axs[1].legend(fontsize=7, frameon=False)
-    axs[3].legend(fontsize=7, frameon=False)
-
-    plt.tight_layout()
-    for ext in ["svg", "pdf"]:
-        plt.savefig(os.path.join(args.out_dir, f"plot.{ext}"))
+        fig.legend(
+            *axs[0].get_legend_handles_labels(),
+            loc="outside lower center",
+            ncol=3,
+            frameon=False,
+        )
+        for ext in ["svg", "pdf"]:
+            fig.savefig(os.path.join(args.out_dir, f"{name}.{ext}"))
     plt.show()
 
 
 def main(args: argparse.Namespace):
     os.chdir(os.path.dirname(os.path.abspath(__file__)) + "/..")
-    random.seed(args.seed)
+    if args.plot_only:
+        with open(os.path.join(args.out_dir, "results.json")) as f:
+            plot(json.load(f), args)
+        return
+
     data = random.Random(args.seed).sample(get_data_default(), k=args.items)
     methods = {
-        setting: baselines + SOFT_METHODS
+        setting: SOFT_METHODS + baselines
         for setting, baselines in BASELINE_METHODS.items()
     }
 
@@ -223,7 +253,17 @@ if __name__ == "__main__":
     parser.add_argument("--init-scale", type=float, default=5.0)
     parser.add_argument("--expected-samples", type=int, default=100)
     parser.add_argument("--threshold", type=float, default=50.0)
-    parser.add_argument("--workers", type=int, default=len(os.sched_getaffinity(0)))
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=len(os.sched_getaffinity(0))
+        if hasattr(os, "sched_getaffinity")
+        else os.cpu_count(),
+    )
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--out-dir", default="computed/toy_outputs/12a")
-    main(parser.parse_args())
+    parser.add_argument("--plot-only", action="store_true")
+    args = parser.parse_args()
+    if args.steps % args.eval_every != 0:
+        parser.error("--steps must be a multiple of --eval-every")
+    main(args)
