@@ -12,6 +12,41 @@ from soft_metrics import utils
 APPROX = Literal["upper", "lower", "center"]
 
 
+def ngram_match_matrices(
+    a: torch.Tensor,
+    b: torch.Tensor,
+    N: int,
+) -> list[torch.Tensor]:
+    char_matches = a @ b.T
+    matrices = []
+    ngram_matches = char_matches
+    for n in range(1, min(N, a.shape[0], b.shape[0]) + 1):
+        if n > 1:
+            ngram_matches = ngram_matches[:-1, :-1] * char_matches[n - 1 :, n - 1 :]
+        matrices.append(ngram_matches)
+    return matrices
+
+
+def soft_matches(
+    hyp: torch.Tensor,
+    ref: torch.Tensor,
+    N: int,
+    clipped: bool,
+    approx: APPROX = "center",
+) -> list[torch.Tensor]:
+    ref_matrices = ngram_match_matrices(hyp, ref, N)
+    if clipped:
+        matches = [
+            soft_match_clip(ngram_matches, hyp_ngram_matches, approx)
+            for ngram_matches, hyp_ngram_matches in zip(
+                ref_matrices, ngram_match_matrices(hyp, hyp, N)
+            )
+        ]
+    else:
+        matches = [ngram_matches.sum() for ngram_matches in ref_matrices]
+    return matches + [torch.tensor(0.0, device=hyp.device)] * (N - len(matches))
+
+
 def soft_match(
     hyp: torch.Tensor,  # (len_h, Sigma/Vocab)
     ref: torch.Tensor,  # (len_r, Sigma/Vocab)
@@ -22,32 +57,14 @@ def soft_match(
     """
     Differentiable match computation with variable bounding strategy
     """
+    return soft_matches(hyp, ref, n, clipped=clipped, approx=approx)[n - 1]
 
-    len_r, _ = ref.shape
-    len_h, _ = hyp.shape
 
-    if len_h < n or len_r < n:
-        return torch.tensor(0.0, device=hyp.device)
-
-    char_matches = hyp @ ref.T  # (len_h, len_r)
-
-    ngram_matches = torch.ones(len_h - n + 1, len_r - n + 1, device=hyp.device)
-    for k in range(n):
-        ngram_matches = (
-            ngram_matches * char_matches[k : k + len_h - n + 1, k : k + len_r - n + 1]
-        )
-
-    if not clipped:
-        return ngram_matches.sum()
-
-    hyp_char_matches = hyp @ hyp.T
-    hyp_ngram_matches = torch.ones(len_h - n + 1, len_h - n + 1, device=hyp.device)
-    for k in range(n):
-        hyp_ngram_matches = (
-            hyp_ngram_matches
-            * hyp_char_matches[k : k + len_h - n + 1, k : k + len_h - n + 1]
-        )
-
+def soft_match_clip(
+    ngram_matches: torch.Tensor,
+    hyp_ngram_matches: torch.Tensor,
+    approx: APPROX,
+) -> torch.Tensor:
     c_h = hyp_ngram_matches.sum(dim=1)  # mu_h
     c_r = ngram_matches.sum(dim=1)  # mu_r
 
@@ -73,7 +90,7 @@ def soft_match(
     raw_match = (raw_match_tensor / torch.clamp(c_h, min=1e-8)).sum()
 
     unclipped_match = ngram_matches.sum()
-    max_possible = min(len_h - n + 1, len_r - n + 1)
+    max_possible = min(ngram_matches.shape)
     return torch.clamp(
         raw_match,
         max=torch.min(
@@ -122,9 +139,12 @@ def soft_chrf(
     precisions_sum = torch.tensor(0.0, device=hyp.device, dtype=hyp.dtype)
     recalls_sum = torch.tensor(0.0, device=hyp.device, dtype=hyp.dtype)
 
-    for n in range(1, N + 1):
-        precisions_sum += soft_precision(hyp, ref, n=n, clipped=clipped, approx=approx)
-        recalls_sum += soft_recall(hyp, ref, n=n, clipped=clipped, approx=approx)
+    matches = soft_matches(hyp, ref, N, clipped=clipped, approx=approx)
+    for n, match in enumerate(matches, start=1):
+        if hyp.shape[0] >= n:
+            precisions_sum += match / (hyp.shape[0] - n + 1)
+        if ref.shape[0] >= n:
+            recalls_sum += match / (ref.shape[0] - n + 1)
 
     avg_precision = precisions_sum / N
     avg_recall = recalls_sum / N
@@ -407,12 +427,13 @@ def soft_bleu(
 
     log_precisions_sum = torch.tensor(0.0, device=hyp.device)
     smooth_value = 1.0
+    matches = soft_matches(hyp, ref, N, clipped=clipped, approx=approx)
     for n in range(1, N + 1):
         total_ngrams = len_h - n + 1
         if total_ngrams <= 0:
             break
 
-        prec = soft_precision(hyp, ref, n=n, clipped=clipped, approx=approx)
+        prec = matches[n - 1] / total_ngrams
 
         if n == 1:
             log_precisions_sum += torch.log(prec + 1e-8)

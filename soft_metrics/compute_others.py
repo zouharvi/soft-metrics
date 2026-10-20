@@ -2,19 +2,13 @@ import math
 
 import torch
 
+from soft_metrics.compute import ngram_match_matrices
+
 
 def _get_ngram_matches(hyp: torch.Tensor, ref: torch.Tensor, n: int) -> torch.Tensor:
-    len_h, _ = hyp.shape
-    len_r, _ = ref.shape
-    if len_h < n or len_r < n:
+    if hyp.shape[0] < n or ref.shape[0] < n:
         return torch.tensor(0.0, device=hyp.device)
-    char_matches = hyp @ ref.T
-    ngram_matches = torch.ones(len_h - n + 1, len_r - n + 1, device=hyp.device)
-    for k in range(n):
-        ngram_matches = (
-            ngram_matches * char_matches[k : k + len_h - n + 1, k : k + len_r - n + 1]
-        )
-    return ngram_matches
+    return ngram_match_matrices(hyp, ref, n)[n - 1]
 
 
 def soft_bleu_lower_zhukov(
