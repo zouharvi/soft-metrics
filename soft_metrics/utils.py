@@ -8,6 +8,8 @@ import torch
 class Item(NamedTuple):
     ref: str
     hyps: list[str]
+    src: str = ""
+    langs: str = ""
 
 
 def get_data_raw() -> list[Item]:
@@ -32,14 +34,15 @@ def get_data_raw() -> list[Item]:
                 zip_ref.extractall("data")
             data = []
             for fname in glob.glob("data/*.json"):
+                langs = os.path.basename(fname).removesuffix(".json")
                 with open(fname, "r") as f:
-                    data.extend(json.load(f)["data"])
+                    data.extend((langs, doc) for doc in json.load(f)["data"])
                 # remove file
                 os.remove(fname)
             os.remove("data/campaign_sources.zip")
 
             data_items = []
-            for item in [item for doc in data for item in doc]:
+            for langs, item in [(langs, item) for langs, doc in data for item in doc]:
                 hyps = item["tgt"]
                 if "Human (from scratch)" in hyps:
                     ref = hyps.pop("Human (from scratch)")
@@ -47,8 +50,14 @@ def get_data_raw() -> list[Item]:
                     ref = hyps.pop("Human (postediting)")
                 else:
                     continue
-                hyps = list({x.strip() for x in hyps.values() if x.strip()})
-                data_items.append(Item(ref=ref, hyps=hyps))
+                data_items.append(
+                    Item(
+                        ref=ref,
+                        hyps=sorted({x.strip() for x in hyps.values() if x.strip()}),
+                        src=item.get("src_text") or "",
+                        langs=langs,
+                    )
+                )
 
             with open("data/wmt26-pearmut.json", "w") as f:
                 json.dump(

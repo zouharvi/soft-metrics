@@ -17,11 +17,16 @@ dependencies = [
 
 [project.optional-dependencies]
 toy = [
+    "langid",
     "matplotlib",
     "pyright",
     "requests",
+    "sacrebleu",
     "scipy",
+    "simalign",
+    "spacy",
     "tqdm",
+    "transformers",
 ]
 
 

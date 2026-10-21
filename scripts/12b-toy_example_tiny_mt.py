@@ -1,0 +1,507 @@
+import argparse
+import copy
+import html
+import io
+import json
+import math
+import os
+import random
+import re
+import tarfile
+import time
+
+import requests
+import sacrebleu
+import torch
+import tqdm
+from tokenizers import (
+    Tokenizer,
+    decoders,
+    models,
+    normalizers,
+    pre_tokenizers,
+    trainers,
+)
+
+from soft_metrics.compute import soft_chrf
+from soft_metrics.subword_to_char_seqs import (
+    path_char_probs,
+    path_positions,
+    path_tables,
+)
+from soft_metrics.utils import mean_and_ci
+
+URL = "http://dl.fbaipublicfiles.com/fairseq/data/iwslt14/de-en.tgz"
+TEST_SETS = [
+    "IWSLT14.TED.dev2010",
+    "IWSLT14.TED.tst2010",
+    "IWSLT14.TED.tst2011",
+    "IWSLT14.TED.tst2012",
+    "IWSLT14.TEDX.dev2012",
+]
+SPECIALS = ["<pad>", "<s>", "</s>", "<unk>"]
+PAD, BOS, EOS, UNK = 0, 1, 2, 3
+BLOCKED = [PAD, BOS, UNK]
+
+
+def read_segments(text: str) -> list[str]:
+    return [
+        html.unescape(s.strip())
+        for s in re.findall(r"<seg[^>]*>(.*?)</seg>", text, flags=re.S)
+    ]
+
+
+def get_iwslt14() -> dict[str, list[list[str]]]:
+    path = "data/iwslt14.json"
+    if not os.path.exists(path):
+        os.makedirs("data", exist_ok=True)
+        with tarfile.open(fileobj=io.BytesIO(requests.get(URL).content)) as archive:
+            files = {
+                os.path.basename(m.name): (archive.extractfile(m) or io.BytesIO())
+                .read()
+                .decode()
+                for m in archive.getmembers()
+                if m.isfile()
+            }
+        train_en = files["train.tags.de-en.en"].splitlines()
+        train_de = files["train.tags.de-en.de"].splitlines()
+        pairs = [
+            [html.unescape(en.strip()), html.unescape(de.strip())]
+            for en, de in zip(train_en, train_de)
+            if not en.strip().startswith("<")
+            and not de.strip().startswith("<")
+            and en.strip()
+            and de.strip()
+        ]
+        data = {
+            "train": [p for i, p in enumerate(pairs) if (i + 1) % 23 != 0],
+            "valid": [p for i, p in enumerate(pairs) if (i + 1) % 23 == 0],
+            "test": [
+                [en, de]
+                for name in TEST_SETS
+                for en, de in zip(
+                    read_segments(files[f"{name}.de-en.en.xml"]),
+                    read_segments(files[f"{name}.de-en.de.xml"]),
+                )
+            ],
+        }
+        with open(path, "w") as f:
+            json.dump(data, f, ensure_ascii=False)
+    with open(path) as f:
+        return json.load(f)
+
+
+def train_tokenizer(texts: list[str], vocab_size: int) -> Tokenizer:
+    tokenizer = Tokenizer(models.BPE(unk_token="<unk>"))
+    tokenizer.normalizer = normalizers.NFC()
+    tokenizer.pre_tokenizer = pre_tokenizers.Metaspace()
+    tokenizer.decoder = decoders.Metaspace()
+    tokenizer.train_from_iterator(
+        texts, trainers.BpeTrainer(vocab_size=vocab_size, special_tokens=SPECIALS)
+    )
+    return tokenizer
+
+
+def character_tables(tokenizer: Tokenizer, device: str) -> tuple[dict, int, int]:
+    strings = [
+        "" if i < len(SPECIALS) else (tokenizer.id_to_token(i) or "").replace("▁", " ")
+        for i in range(tokenizer.get_vocab_size())
+    ]
+    chars = sorted(set("".join(strings)))
+    char_ids = {c: i for i, c in enumerate(chars)}
+    token_chars = [[char_ids[c] for c in s] for s in strings]
+    return path_tables(token_chars, len(chars), device), len(chars), char_ids[" "]
+
+
+def encode(
+    pairs: list[list[str]],
+    tokenizer: Tokenizer,
+    tables: dict,
+    space: int,
+    max_len: int | None,
+) -> list:
+    examples = []
+    for en, de in pairs:
+        src = tokenizer.encode(en).ids + [EOS]
+        path = tokenizer.encode(de).ids
+        kept = [
+            (position, prefix, char)
+            for position, prefix, char in zip(
+                *path_positions(path, tables),
+                [c for t in path for c in tables["token_characters"][t]],
+            )
+            if char != space
+        ]
+        positions, prefixes, chars = (
+            (list(x) for x in zip(*kept)) if kept else ([], [], [])
+        )
+        if max_len is None or (
+            len(src) <= max_len and len(path) + 1 <= max_len and chars
+        ):
+            examples.append(
+                {
+                    "src": src,
+                    "tgt": [BOS, *path, EOS],
+                    "positions": positions,
+                    "prefixes": prefixes,
+                    "chars": chars,
+                    "en": en,
+                    "de": de,
+                }
+            )
+    return examples
+
+
+def make_batches(
+    examples: list, max_tokens: int, rng: random.Random | None
+) -> list[list]:
+    order = sorted(
+        range(len(examples)),
+        key=lambda i: len(examples[i]["tgt"]) + (rng.random() if rng else 0),
+    )
+    batches, batch, longest = [], [], 0
+    for i in order:
+        longest = max(longest, len(examples[i]["tgt"]), len(examples[i]["src"]))
+        if batch and (len(batch) + 1) * longest > max_tokens:
+            batches.append(batch)
+            batch, longest = [], max(len(examples[i]["tgt"]), len(examples[i]["src"]))
+        batch.append(examples[i])
+    if batch:
+        batches.append(batch)
+    if rng:
+        rng.shuffle(batches)
+    return batches
+
+
+def pad(sequences: list[list[int]], device: str) -> torch.Tensor:
+    width = max(len(s) for s in sequences)
+    return torch.tensor(
+        [s + [PAD] * (width - len(s)) for s in sequences], device=device
+    )
+
+
+def collate(batch: list, device: str) -> dict:
+    tgt = pad([x["tgt"] for x in batch], device)
+    width = tgt.shape[1] - 1
+    return {
+        "src": pad([x["src"] for x in batch], device),
+        "tgt_in": tgt[:, :-1],
+        "tgt_out": tgt[:, 1:],
+        "positions": torch.tensor(
+            [b * width + p for b, x in enumerate(batch) for p in x["positions"]],
+            device=device,
+        ),
+        "prefixes": torch.tensor(
+            [p for x in batch for p in x["prefixes"]], device=device
+        ),
+        "chars": torch.tensor([c for x in batch for c in x["chars"]], device=device),
+        "lengths": [len(x["chars"]) for x in batch],
+    }
+
+
+def sinusoids(length: int, dim: int) -> torch.Tensor:
+    position = torch.arange(length)[:, None]
+    frequency = torch.exp(torch.arange(0, dim, 2) * (-math.log(10000.0) / dim))
+    table = torch.zeros(length, dim)
+    table[:, 0::2] = torch.sin(position * frequency)
+    table[:, 1::2] = torch.cos(position * frequency)
+    return table
+
+
+class Translator(torch.nn.Module):
+    positions: torch.Tensor
+
+    def __init__(self, vocab_size: int, args):
+        super().__init__()
+        self.embed = torch.nn.Embedding(vocab_size, args.dim, padding_idx=PAD)
+        torch.nn.init.normal_(self.embed.weight, std=args.dim**-0.5)
+        with torch.no_grad():
+            self.embed.weight[PAD].zero_()
+        self.transformer = torch.nn.Transformer(
+            args.dim,
+            args.heads,
+            args.layers,
+            args.layers,
+            args.ffn,
+            args.dropout,
+            batch_first=True,
+            norm_first=True,
+        )
+        self.dropout = torch.nn.Dropout(args.dropout)
+        self.scale = math.sqrt(args.dim)
+        self.register_buffer("positions", sinusoids(1024, args.dim))
+
+    def embed_tokens(self, ids: torch.Tensor) -> torch.Tensor:
+        return self.dropout(
+            self.embed(ids) * self.scale + self.positions[: ids.shape[1]]
+        )
+
+    def encode(self, src: torch.Tensor) -> torch.Tensor:
+        return self.transformer.encoder(
+            self.embed_tokens(src), src_key_padding_mask=src == PAD
+        )
+
+    def decode(
+        self, memory: torch.Tensor, src: torch.Tensor, tgt_in: torch.Tensor
+    ) -> torch.Tensor:
+        mask = torch.nn.Transformer.generate_square_subsequent_mask(
+            tgt_in.shape[1], device=tgt_in.device
+        )
+        out = self.transformer.decoder(
+            self.embed_tokens(tgt_in),
+            memory,
+            tgt_mask=mask,
+            tgt_is_causal=True,
+            tgt_key_padding_mask=tgt_in == PAD,
+            memory_key_padding_mask=src == PAD,
+        )
+        return out @ self.embed.weight.T
+
+    def forward(self, src: torch.Tensor, tgt_in: torch.Tensor) -> torch.Tensor:
+        return self.decode(self.encode(src), src, tgt_in)
+
+
+def mask_blocked(logits: torch.Tensor) -> torch.Tensor:
+    blocked = torch.zeros(logits.shape[-1], dtype=torch.bool, device=logits.device)
+    blocked[BLOCKED] = True
+    return logits.masked_fill(blocked, -math.inf)
+
+
+def soft_loss(logits: torch.Tensor, batch: dict, tables: dict, num_chars: int, args):
+    probs = mask_blocked(logits.float()).softmax(-1).reshape(-1, logits.shape[-1])
+    hyp = path_char_probs(probs, batch["positions"], batch["prefixes"], tables, 1e-9)
+    ref = torch.nn.functional.one_hot(batch["chars"], num_chars).float()
+    lengths = torch.tensor(batch["lengths"], device=hyp.device)
+    scores = soft_chrf(
+        torch.nn.utils.rnn.pad_sequence(
+            list(hyp.split(batch["lengths"])), batch_first=True
+        ),
+        torch.nn.utils.rnn.pad_sequence(
+            list(ref.split(batch["lengths"])), batch_first=True
+        ),
+        approx=args.approx,
+        hyp_lengths=lengths,
+        ref_lengths=lengths,
+    )
+    return 1 - scores.mean()
+
+
+@torch.no_grad()
+def translate(model: Translator, examples: list, tokenizer: Tokenizer, args) -> list:
+    model.eval()
+    hyps = [""] * len(examples)
+    index = {id(x): i for i, x in enumerate(examples)}
+    for batch in make_batches(examples, args.max_tokens, None):
+        src = pad([x["src"] for x in batch], args.device)
+        memory = model.encode(src)
+        ys = torch.full((len(batch), 1), BOS, device=args.device)
+        done = torch.zeros(len(batch), dtype=torch.bool, device=args.device)
+        for _ in range(int(src.shape[1] * 1.5) + 10):
+            step = mask_blocked(model.decode(memory, src, ys)[:, -1]).argmax(-1)
+            ys = torch.cat([ys, torch.where(done, PAD, step)[:, None]], dim=1)
+            done |= step == EOS
+            if done.all():
+                break
+        for x, row in zip(batch, ys[:, 1:].tolist()):
+            ids = [t for t in row if t != PAD]
+            hyps[index[id(x)]] = tokenizer.decode(
+                ids[: ids.index(EOS)] if EOS in ids else ids
+            )
+    model.train()
+    return hyps
+
+
+def clock() -> float:
+    if torch.cuda.is_available():
+        torch.cuda.synchronize()
+    return time.perf_counter()
+
+
+def main(args: argparse.Namespace):
+    os.chdir(os.path.dirname(os.path.abspath(__file__)) + "/..")
+    out_dir = args.out_dir or f"computed/toy_outputs/12b/{args.loss}_seed{args.seed}"
+    os.makedirs(out_dir, exist_ok=True)
+    random.seed(args.seed)
+    torch.manual_seed(args.seed)
+
+    data = get_iwslt14()
+    train_pairs = (
+        random.Random(0).sample(data["train"], k=args.train_size)
+        if args.train_size
+        else data["train"]
+    )
+    dev_pairs = random.Random(0).sample(data["valid"], k=args.dev_size)
+    test_pairs = data["test"][: args.test_size or None]
+    tokenizer = train_tokenizer([t for p in train_pairs for t in p], args.vocab_size)
+    tables, num_chars, space = character_tables(tokenizer, args.device)
+    train = encode(train_pairs, tokenizer, tables, space, args.max_len)
+    dev = encode(dev_pairs, tokenizer, tables, space, None)
+    test = encode(test_pairs, tokenizer, tables, space, None)
+
+    model = Translator(tokenizer.get_vocab_size(), args).to(args.device)
+    optimizer = torch.optim.Adam(model.parameters(), lr=args.lr, betas=(0.9, 0.98))
+    scheduler = torch.optim.lr_scheduler.LambdaLR(
+        optimizer,
+        lambda step: min((step + 1) / args.warmup, math.sqrt(args.warmup / (step + 1))),
+    )
+
+    rng = random.Random(args.seed)
+    batches = []
+    curve, step_times, soft_times = [], [], []
+    interval = {"ce": [], "soft": []}
+    best_score, best_state, best_step, since_best = -1.0, None, 0, 0
+    for step in tqdm.tqdm(range(1, args.steps + 1)):
+        if not batches:
+            batches = make_batches(train, args.max_tokens, rng)
+        batch = collate(batches.pop(), args.device)
+        start_t = clock()
+        logits = model(batch["src"], batch["tgt_in"])
+        ce = torch.nn.functional.cross_entropy(
+            logits.reshape(-1, logits.shape[-1]),
+            batch["tgt_out"].reshape(-1),
+            ignore_index=PAD,
+            label_smoothing=args.label_smoothing,
+        )
+        interval["ce"].append(ce.item())
+        grad_norms = None
+        logging_time = 0.0
+        if args.loss == "ce":
+            loss = ce
+        else:
+            soft_start = clock()
+            soft = soft_loss(logits, batch, tables, num_chars, args)
+            soft_times.append(clock() - soft_start)
+            interval["soft"].append(soft.item())
+            if args.loss == "soft":
+                eos = batch["tgt_out"] == EOS
+                loss = soft + torch.nn.functional.cross_entropy(
+                    logits[eos], batch["tgt_out"][eos]
+                )
+            else:
+                weight = min(1.0, step / max(args.lam_warmup * args.steps, 1))
+                loss = ce + args.lam * weight * soft
+                if step % args.eval_every == 0:
+                    logging_start = clock()
+                    params = [p for p in model.parameters() if p.requires_grad]
+                    grad_norms = {
+                        name: torch.linalg.vector_norm(
+                            torch.stack(
+                                [
+                                    torch.linalg.vector_norm(g)
+                                    for g in torch.autograd.grad(
+                                        term,
+                                        params,
+                                        retain_graph=True,
+                                        allow_unused=True,
+                                    )
+                                    if g is not None
+                                ]
+                            )
+                        ).item()
+                        for name, term in [("ce", ce), ("soft", soft)]
+                    }
+                    logging_time = clock() - logging_start
+        optimizer.zero_grad()
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), args.clip)
+        optimizer.step()
+        scheduler.step()
+        step_times.append(clock() - start_t - logging_time)
+
+        if step % args.eval_every == 0 or step == args.steps:
+            hyps = translate(model, dev, tokenizer, args)
+            refs = [[x["de"] for x in dev]]
+            dev_scores = {
+                "bleu": sacrebleu.corpus_bleu(hyps, refs).score,
+                "chrf": sacrebleu.corpus_chrf(hyps, refs).score,
+            }
+            curve.append(
+                {
+                    "step": step,
+                    "train_ce": mean_and_ci(interval["ce"])[0],
+                    "train_soft": mean_and_ci(interval["soft"])[0]
+                    if interval["soft"]
+                    else None,
+                    "grad_norms": grad_norms,
+                    "dev_bleu": dev_scores["bleu"],
+                    "dev_chrf": dev_scores["chrf"],
+                }
+            )
+            interval = {"ce": [], "soft": []}
+            if args.select != "last":
+                if dev_scores[args.select] > best_score:
+                    best_score, best_step, since_best = dev_scores[args.select], step, 0
+                    best_state = copy.deepcopy(model.state_dict())
+                else:
+                    since_best += 1
+                if since_best >= args.patience and step >= args.min_steps:
+                    break
+
+    if best_state is not None:
+        model.load_state_dict(best_state)
+    else:
+        best_step = args.steps
+    hyps = translate(model, test, tokenizer, args)
+    refs = [x["de"] for x in test]
+    results = {
+        "config": vars(args),
+        "data": {"train": len(train), "dev": len(dev), "test": len(test)},
+        "curve": curve,
+        "best_step": best_step,
+        "last_step": curve[-1]["step"] if curve else 0,
+        "test": {
+            "bleu": sacrebleu.corpus_bleu(hyps, [refs]).score,
+            "chrf": sacrebleu.corpus_chrf(hyps, [refs]).score,
+        },
+        "times": {
+            "step": mean_and_ci(step_times),
+            "soft_loss_forward": mean_and_ci(soft_times) if soft_times else None,
+            "total_training": sum(step_times),
+        },
+    }
+    with open(os.path.join(out_dir, "results.json"), "w") as f:
+        json.dump(results, f, indent=2, ensure_ascii=False)
+    with open(os.path.join(out_dir, "outputs.jsonl"), "w") as f:
+        for x, h in zip(test, hyps):
+            f.write(
+                json.dumps(
+                    {"src": x["en"], "mt": h, "ref": x["de"]}, ensure_ascii=False
+                )
+                + "\n"
+            )
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--loss", choices=["ce", "soft", "mix"], default="mix")
+    parser.add_argument("--lam", type=float, default=1.0)
+    parser.add_argument("--lam-warmup", type=float, default=0.1)
+    parser.add_argument(
+        "--approx", choices=["upper", "center", "lower"], default="center"
+    )
+    parser.add_argument("--train-size", type=int, default=0)
+    parser.add_argument("--dev-size", type=int, default=1000)
+    parser.add_argument("--test-size", type=int, default=0)
+    parser.add_argument("--vocab-size", type=int, default=8000)
+    parser.add_argument("--max-len", type=int, default=128)
+    parser.add_argument("--max-tokens", type=int, default=4096)
+    parser.add_argument("--dim", type=int, default=256)
+    parser.add_argument("--heads", type=int, default=4)
+    parser.add_argument("--layers", type=int, default=4)
+    parser.add_argument("--ffn", type=int, default=1024)
+    parser.add_argument("--dropout", type=float, default=0.3)
+    parser.add_argument("--lr", type=float, default=5e-4)
+    parser.add_argument("--warmup", type=int, default=4000)
+    parser.add_argument("--label-smoothing", type=float, default=0.1)
+    parser.add_argument("--clip", type=float, default=1.0)
+    parser.add_argument("--steps", type=int, default=30_000)
+    parser.add_argument("--eval-every", type=int, default=1000)
+    parser.add_argument("--select", choices=["last", "bleu", "chrf"], default="bleu")
+    parser.add_argument("--patience", type=int, default=5)
+    parser.add_argument("--min-steps", type=int, default=15_000)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument(
+        "--device", default="cuda" if torch.cuda.is_available() else "cpu"
+    )
+    parser.add_argument("--out-dir", default=None)
+    main(parser.parse_args())

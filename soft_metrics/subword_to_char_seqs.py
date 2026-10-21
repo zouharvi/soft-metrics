@@ -16,6 +16,8 @@ def naive_subword_to_char(
     token_to_char_ids: Mapping[int, Sequence[int]] | Sequence[Sequence[int]],
     character_vocab_size: int,
     normalize: bool = True,
+    skip_zero: bool = False,
+    max_length: int | None = None,
 ) -> torch.Tensor:
     """Compute character probabilities over all token sequences using DP.
 
@@ -49,7 +51,11 @@ def naive_subword_to_char(
         new_dp = torch.zeros_like(dp)
         # All possible start positions after the preceding token steps.
         num_starts = step_idx * max_token_len + 1
-        for token_id, token in enumerate(tokens):
+        token_ids = (
+            step.nonzero().flatten().tolist() if skip_zero else range(len(tokens))
+        )
+        for token_id in token_ids:
+            token = tokens[token_id]
             mass = dp[:num_starts] * step[token_id]
             for offset, char_id in enumerate(token):
                 char_probs[offset : offset + num_starts, char_id] += mass
@@ -57,6 +63,7 @@ def naive_subword_to_char(
 
         dp = new_dp
 
+    char_probs = char_probs[:max_length]
     if normalize:
         row_mass = char_probs.sum(dim=1, keepdim=True)
         char_probs = char_probs / torch.where(row_mass > 0, row_mass, 1)
@@ -126,11 +133,30 @@ def top_p_sample_sequences(
     ]
 
 
+def build_prefix_index(
+    token_characters: Sequence[Sequence[int]], character_vocab_size: int
+) -> dict[tuple[int, ...], tuple[list[int], list[int]]]:
+    prefix_members: dict[tuple[int, ...], tuple[list[int], list[int]]] = {}
+    for token_id, characters in enumerate(token_characters):
+        characters = tuple(characters)
+        for offset, character in enumerate(characters):
+            # Characters outside the output vocabulary were ignored by the
+            # original per-character scan.
+            if 0 <= character < character_vocab_size:
+                members, next_characters = prefix_members.setdefault(
+                    characters[:offset], ([], [])
+                )
+                members.append(token_id)
+                next_characters.append(character)
+    return prefix_members
+
+
 def token_to_char_probs(
     probabilities: torch.Tensor,
     sampled_paths: list[torch.Tensor],
     token_to_char_ids: Mapping[int, Sequence[int]] | Sequence[Sequence[int]],
     character_vocab_size: int,
+    check: bool = True,
 ) -> list[torch.Tensor]:
     """Convert token distributions into character distributions per path.
 
@@ -157,17 +183,7 @@ def token_to_char_probs(
     if not sampled_paths:
         return []
 
-    prefix_members: dict[tuple[int, ...], tuple[list[int], list[int]]] = {}
-    for token_id, characters in enumerate(token_characters):
-        for offset, character in enumerate(characters):
-            # Characters outside the output vocabulary were ignored by the
-            # original per-character scan.
-            if 0 <= character < character_vocab_size:
-                members, next_characters = prefix_members.setdefault(
-                    characters[:offset], ([], [])
-                )
-                members.append(token_id)
-                next_characters.append(character)
+    prefix_members = build_prefix_index(token_characters, character_vocab_size)
 
     prefix_indices: dict[tuple[int, ...], tuple[torch.Tensor, torch.Tensor]] = {}
     row_cache: dict[tuple[int, tuple[int, ...]], torch.Tensor] = {}
@@ -245,11 +261,73 @@ def token_to_char_probs(
 
     if masses and (torch.stack(masses) <= 0).any().item():
         raise ValueError("sampled token prefix has zero mass in its token distribution")
-    if probability_checks and not torch.stack(probability_checks).all().item():
+    if (
+        check
+        and probability_checks
+        and not torch.stack(probability_checks).all().item()
+    ):
         raise AssertionError(
             "character sequence probability does not match token sequence probability"
         )
     return results
+
+
+def path_tables(
+    token_to_char_ids: Sequence[Sequence[int]],
+    character_vocab_size: int,
+    device: torch.device | str | None = None,
+) -> dict:
+    token_characters = [tuple(characters) for characters in token_to_char_ids]
+    prefix_members = build_prefix_index(token_characters, character_vocab_size)
+    prefixes = [(), *sorted(p for p in prefix_members if p)]
+    width = max((len(prefix_members[p][0]) for p in prefixes[1:]), default=1)
+    first = torch.zeros(len(token_characters), character_vocab_size, device=device)
+    members, next_characters = prefix_members.get((), ([], []))
+    first[members, next_characters] = 1.0
+    member_table = torch.zeros(len(prefixes), width, dtype=torch.long, device=device)
+    next_table = torch.zeros(len(prefixes), width, dtype=torch.long, device=device)
+    mask_table = torch.zeros(len(prefixes), width, device=device)
+    for i, prefix in enumerate(prefixes[1:], start=1):
+        members, next_characters = prefix_members[prefix]
+        member_table[i, : len(members)] = torch.tensor(members)
+        next_table[i, : len(members)] = torch.tensor(next_characters)
+        mask_table[i, : len(members)] = 1.0
+    return {
+        "token_characters": token_characters,
+        "prefix_ids": {prefix: i for i, prefix in enumerate(prefixes)},
+        "first": first,
+        "members": member_table,
+        "next": next_table,
+        "mask": mask_table,
+    }
+
+
+def path_positions(path: Sequence[int], tables: dict) -> tuple[list[int], list[int]]:
+    positions, prefixes = [], []
+    for position, token in enumerate(path):
+        characters = tables["token_characters"][token]
+        for offset in range(len(characters)):
+            positions.append(position)
+            prefixes.append(tables["prefix_ids"][characters[:offset]])
+    return positions, prefixes
+
+
+def path_char_probs(
+    probabilities: torch.Tensor,
+    positions: torch.Tensor,
+    prefixes: torch.Tensor,
+    tables: dict,
+    eps: float = 1e-12,
+) -> torch.Tensor:
+    first = (probabilities @ tables["first"])[positions]
+    deep = torch.zeros_like(first).scatter_add(
+        1,
+        tables["next"][prefixes],
+        probabilities[positions[:, None], tables["members"][prefixes]]
+        * tables["mask"][prefixes],
+    )
+    distribution = torch.where((prefixes == 0)[:, None], first, deep)
+    return distribution / (distribution.sum(-1, keepdim=True) + eps)
 
 
 def efficient_subword_to_char(
