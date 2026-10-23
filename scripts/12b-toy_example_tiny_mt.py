@@ -474,7 +474,7 @@ def main(args: argparse.Namespace):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--loss", choices=["ce", "soft", "mix"], default="mix")
-    parser.add_argument("--lam", type=float, default=1.0)
+    parser.add_argument("--lam", type=float, default=3.0)
     parser.add_argument("--lam-warmup", type=float, default=0.1)
     parser.add_argument(
         "--approx", choices=["upper", "center", "lower"], default="center"
@@ -494,7 +494,7 @@ if __name__ == "__main__":
     parser.add_argument("--warmup", type=int, default=4000)
     parser.add_argument("--label-smoothing", type=float, default=0.1)
     parser.add_argument("--clip", type=float, default=1.0)
-    parser.add_argument("--steps", type=int, default=30_000)
+    parser.add_argument("--steps", type=int, default=60_000)
     parser.add_argument("--eval-every", type=int, default=1000)
     parser.add_argument("--select", choices=["last", "bleu", "chrf"], default="bleu")
     parser.add_argument("--patience", type=int, default=5)

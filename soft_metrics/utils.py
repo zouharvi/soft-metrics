@@ -17,6 +17,7 @@ def get_data_raw() -> list[Item]:
     import glob
     import json
     import os
+    import shutil
     import zipfile
 
     import requests
@@ -31,14 +32,13 @@ def get_data_raw() -> list[Item]:
             with open("data/campaign_sources.zip", "wb") as f:
                 f.write(r.content)
             with zipfile.ZipFile("data/campaign_sources.zip", "r") as zip_ref:
-                zip_ref.extractall("data")
+                zip_ref.extractall("data/campaign_sources")
             data = []
-            for fname in glob.glob("data/*.json"):
+            for fname in sorted(glob.glob("data/campaign_sources/*.json")):
                 langs = os.path.basename(fname).removesuffix(".json")
                 with open(fname, "r") as f:
                     data.extend((langs, doc) for doc in json.load(f)["data"])
-                # remove file
-                os.remove(fname)
+            shutil.rmtree("data/campaign_sources")
             os.remove("data/campaign_sources.zip")
 
             data_items = []
@@ -68,7 +68,10 @@ def get_data_raw() -> list[Item]:
                 )
 
         with open("data/wmt26-pearmut.json", "r") as f:
-            data_items = [Item(**item) for item in json.load(f)]
+            data_items = [
+                Item(**{k: v for k, v in item.items() if k in Item._fields})
+                for item in json.load(f)
+            ]
     return data_items
 
 
