@@ -68,9 +68,13 @@ def clean(text: str) -> str:
 
 def load_data(args: argparse.Namespace) -> list[tuple[str, str]]:
     pairs = [
-        (clean(item.src), clean(item.ref))
+        (clean(item.src), clean(ref))
         for item in get_data_raw()
         if item.langs == LANGS and item.src
+        for ref in [
+            item.ref if args.reference == "human" else item.systems.get(args.reference)
+        ]
+        if ref
     ]
     pairs = [
         (src, ref)
@@ -626,6 +630,7 @@ def summarize(items: list[dict], skipped: dict, args: argparse.Namespace) -> dic
     summary: dict = {
         "config": {
             "force_decode": args.force_decode,
+            "reference": args.reference,
             "model": args.model,
             "split": args.split,
             "temperature": args.temperature,
@@ -844,6 +849,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--force-decode", choices=["translation", "reference"], default="translation"
     )
+    parser.add_argument("--reference", default="human")
     parser.add_argument("--split", choices=["eval", "tune"], default="eval")
     parser.add_argument("--tune-size", type=int, default=40)
     parser.add_argument("--temperature", type=float, default=1.0)

@@ -10,6 +10,7 @@ class Item(NamedTuple):
     hyps: list[str]
     src: str = ""
     langs: str = ""
+    systems: dict[str, str] = {}
 
 
 def get_data_raw() -> list[Item]:
@@ -56,6 +57,9 @@ def get_data_raw() -> list[Item]:
                         hyps=sorted({x.strip() for x in hyps.values() if x.strip()}),
                         src=item.get("src_text") or "",
                         langs=langs,
+                        systems={
+                            k: v.strip() for k, v in hyps.items() if (v or "").strip()
+                        },
                     )
                 )
 
