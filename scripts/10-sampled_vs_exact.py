@@ -6,11 +6,11 @@ from typing import Tuple
 import torch
 import torch.nn.functional as F
 import tqdm
-
+from random import shuffle
 
 from soft_metrics.subword_to_char_seqs import (
     efficient_subword_to_char,
-    naive_subword_to_char,
+    tokens_to_char_dp,
     top_p_sample_sequences,
 )
 from soft_metrics.utils import plot_probability_sequences, tokenize, seq_to_tensor
@@ -66,9 +66,11 @@ def build_char_vocab(vocabulary:dict)->Tuple[dict,dict]:
 def prepare_wmt(limit=None, seed=0):
     from soft_metrics.utils import get_data_default
 
-    data = get_data_default()
+    data = get_data_default(min_length=20, max_length=200)
 
     generator = torch.Generator().manual_seed(seed)
+
+    shuffle(data)
 
     for item in data[:limit]:
 
@@ -114,89 +116,167 @@ def position_kl(input_t:torch.Tensor, target_t:torch.Tensor, epsilon=1e-8)->torc
     return F.kl_div(target_prob.log(), input_prob, reduction="batchmean")
 
 
+def position_tv(input_t: torch.Tensor, target_t: torch.Tensor) -> torch.Tensor:
+    """Mean positional TV, including the probability a position is absent.
+
+    Inputs share a character vocabulary and contain unconditional character
+    masses (normalize=False). Missing positions have zero character mass.
+    Two empty sequences have distance zero. No smoothing is applied.
+    """
+    max_length = max(input_t.shape[0], target_t.shape[0])
+    if max_length == 0:
+        return (input_t.sum() + target_t.sum()) * 0
+    input_t = F.pad(input_t, (0, 0, 0, max_length - input_t.shape[0]))
+    target_t = F.pad(target_t, (0, 0, 0, max_length - target_t.shape[0]))
+    input_absent = (1 - input_t.sum(dim=-1)).clamp_min(0)
+    target_absent = (1 - target_t.sum(dim=-1)).clamp_min(0)
+    character_difference = (input_t - target_t).abs().sum(dim=-1)
+    absent_difference = (input_absent - target_absent).abs()
+    return 0.5 * (character_difference + absent_difference).mean()
+
+
+def normalized_exact_match(dp: torch.Tensor, sampled: torch.Tensor) -> torch.Tensor:
+    """Return mean positional overlap divided by DP's mean self-overlap.
+
+    Inputs share a character vocabulary; missing positions have zero mass.
+    Empty or zero-mass DP distributions have undefined self-overlap and fail.
+    """
+    max_length = max(dp.shape[0], sampled.shape[0])
+    dp = F.pad(dp, (0, 0, 0, max_length - dp.shape[0]))
+    sampled = F.pad(sampled, (0, 0, 0, max_length - sampled.shape[0]))
+    if max_length == 0 or not torch.any(dp != 0):
+        raise ValueError("Normalized exact match requires nonzero DP mass")
+    overlap = (dp * sampled).sum(dim=-1).mean()
+    self_overlap = dp.square().sum(dim=-1).mean()
+    return overlap / self_overlap
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--limit", type=int, default=None)
-    parser.add_argument("--samples", type=int, default=100)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--trials", type=int, default=1)
     args = parser.parse_args()
-    if args.samples < 1:
-        parser.error("--samples must be positive")
+    
     if args.limit is not None and args.limit < 0:
         parser.error("--limit must be nonnegative")
-    data_samples = prepare_wmt(limit=args.limit, seed=args.seed)
-    generator = torch.Generator().manual_seed(args.seed)
 
-    kl_divs = 0.0
-    n_samples = 0
-    sampling_seconds = 0.0
-    conversion_seconds = 0.0
+    k_samples_grid = [1,10,100,1000]
+    data_splits = []
+    for t in range(args.trials):
+        data_samples = list(prepare_wmt(limit=args.limit, seed=args.seed))
+        data_splits.append(data_samples)
 
-    for data_sample in tqdm.tqdm(data_samples):
 
-        probabilities, vocabulary_tokens = data_sample[0], data_sample[1]
+    for k in k_samples_grid:
+        dp_times = []
+        sampling_times = []
+        kl_divs_s = []
+        exact_matches_s = []
+        tv_distances_s = []
+        
+        for data_split in data_splits:
+            
+            generator = torch.Generator().manual_seed(args.seed)
 
-        vocabulary_chars, tok_to_char_vocab_mapping = build_char_vocab(vocabulary_tokens)
+            kl_divs = 0.0
+            exact_matches = 0.0
+            tv_distances = 0.0
+            n_samples = 0
+            sampling_seconds = 0.0
+            conversion_seconds = 0.0
+            dp_seconds = 0.0
 
-        token_labels = [
-            token
-            for token, _ in sorted(vocabulary_tokens.items(), key=lambda item: item[1])
-        ]
-        character_labels = [
-            character
-            for character, _ in sorted(vocabulary_chars.items(), key=lambda item: item[1])
-        ]
+            for data_sample in tqdm.tqdm(data_split):
 
-        # sampling
-        sampling_start = perf_counter()
-        sampled_lattices = top_p_sample_sequences(
-            probabilities, 1.0, args.samples, eos_token_id=0, generator=generator
-        )
-        sampling_end = perf_counter()
+                probabilities, vocabulary_tokens = data_sample[0], data_sample[1]
 
-        res_approx = efficient_subword_to_char(
-            probabilities,
-            sampled_lattices,
-            tok_to_char_vocab_mapping,
-            len(vocabulary_chars),
-            normalize=False,
-        )
-        conversion_end = perf_counter()
-        sampling_seconds += sampling_end - sampling_start
-        conversion_seconds += conversion_end - sampling_end
+                vocabulary_chars, tok_to_char_vocab_mapping = build_char_vocab(vocabulary_tokens)
 
-        # exact
-        res_dp = naive_subword_to_char(
-            probabilities,
-            sampled_lattices,
-            tok_to_char_vocab_mapping,
-            len(vocabulary_chars),
-            normalize=False,
-            eos_token_id=0,
-        )
+                token_labels = [
+                    token
+                    for token, _ in sorted(vocabulary_tokens.items(), key=lambda item: item[1])
+                ]
+                character_labels = [
+                    character
+                    for character, _ in sorted(vocabulary_chars.items(), key=lambda item: item[1])
+                ]
 
-        kl = position_kl(res_approx, res_dp)
-        kl_divs += kl.item()
-        n_samples+=1
+                # sampling
+                sampling_start = perf_counter()
+                sampled_lattices = top_p_sample_sequences(
+                    probabilities, 1.0, k, eos_token_id=0, generator=generator
+                )
+                sampling_end = perf_counter()
 
-        # plot_probability_sequences(
-        #     probabilities=[probabilities, res_approx, res_exact],
-        #     labels=[token_labels, character_labels, character_labels],
-        #     titles=[
-        #         "Token Probability",
-        #         "Approx Char Probability",
-        #         "Exact Char Probability",
-        #     ],
-        # )
-    if n_samples:
-        print("Mean KL(DP||sampled): ", kl_divs / n_samples)
-    else:
-        print("No data points processed.")
-    print(f"Performance over {n_samples} data points (CPU wall time):")
-    for label, seconds in (
-        ("Path sampling", sampling_seconds),
-        ("Approximate character conversion", conversion_seconds),
-        ("Total sampling pipeline", sampling_seconds + conversion_seconds),
-    ):
-        average_ms = 1000 * seconds / n_samples if n_samples else 0.0
-        print(f"  {label}: {seconds:.3f} s total, {average_ms:.3f} ms/data point")
+                res_approx = efficient_subword_to_char(
+                    probabilities,
+                    sampled_lattices,
+                    tok_to_char_vocab_mapping,
+                    len(vocabulary_chars),
+                    normalize=False,
+                )
+                conversion_end = perf_counter()
+                sampling_seconds += sampling_end - sampling_start
+                conversion_seconds += conversion_end - sampling_end
+
+
+                dp_start = perf_counter()
+                # exact
+                res_dp = tokens_to_char_dp(
+                    probabilities,
+                    sampled_lattices,
+                    tok_to_char_vocab_mapping,
+                    len(vocabulary_chars),
+                    normalize=False,
+                    eos_token_id=0,
+                )
+                dp_end = perf_counter()
+                dp_seconds += dp_end - dp_start
+
+                kl = position_kl(res_approx, res_dp)
+                kl_divs += kl.item()
+                exact_matches += normalized_exact_match(res_dp, res_approx).item()
+                tv_distances += position_tv(res_approx, res_dp).item()
+                n_samples+=1
+
+                # plot_probability_sequences(
+                #     probabilities=[probabilities, res_approx, res_exact],
+                #     labels=[token_labels, character_labels, character_labels],
+                #     titles=[
+                #         "Token Probability",
+                #         "Approx Char Probability",
+                #         "Exact Char Probability",
+                #     ],
+                # )
+            if n_samples:
+                print("Mean KL(DP||sampled): ", kl_divs / n_samples)
+                kl_divs_s.append(kl_divs / n_samples)
+                print("Mean normalized exact match: ", exact_matches / n_samples)
+                exact_matches_s.append(exact_matches / n_samples)
+                print("Mean total variation distance: ", tv_distances / n_samples)
+                tv_distances_s.append(tv_distances / n_samples)
+            else:
+                print("No data points processed.")
+            print(f"Performance over {n_samples} data points (CPU wall time):")
+            for label, seconds in (
+                ("Path sampling", sampling_seconds),
+                ("Approximate character conversion", conversion_seconds),
+                ("Total sampling pipeline", sampling_seconds + conversion_seconds),
+                ("DP", dp_seconds)
+            ):
+                average_ms = 1000 * seconds / n_samples if n_samples else 0.0
+                print(f"  {label}: {seconds:.3f} s total, {average_ms:.3f} ms/data point")
+
+            dp_times.append(dp_seconds)
+            sampling_times.append(sampling_seconds + conversion_seconds)
+        
+        print(f"+++ Average over {args.trials} trials +++")
+        print(f"  DP : {mean(dp_times):.3f}")
+        print(f"  SAMPLING with {k} samples: {mean(sampling_times):.3f}")
+        print(f"KL : {mean(kl_divs_s)} ")
+        if exact_matches_s:
+            print(f"Normalized exact match: {mean(exact_matches_s)}")
+        if tv_distances_s:
+            print(f"Total variation distance: {mean(tv_distances_s)}")
+
