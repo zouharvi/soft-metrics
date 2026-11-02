@@ -7,6 +7,10 @@ from typing import NamedTuple
 import torch
 
 
+BLOCK_TAG = r"</?(?:br|hr|p|div|li|ul|ol|tr|td|th|table|blockquote|h[1-6])\b[^<>]*>"
+INLINE_TAG = r"</?[a-zA-Z][^<>]*>"
+
+
 class Item(NamedTuple):
     ref: str
     hyps: list[str]
@@ -16,9 +20,10 @@ class Item(NamedTuple):
 
 
 def clean(text: str) -> str:
-    text = re.sub(r"<br\s*/?>", " ", text)
-    text = re.sub(r"<[^>]+>", "", text)
-    return " ".join(html.unescape(text).split())
+    text = html.unescape(text)
+    text = re.sub(BLOCK_TAG, " ", text, flags=re.IGNORECASE)
+    text = re.sub(INLINE_TAG, "", text)
+    return " ".join(text.split())
 
 
 def clean_item(item: Item) -> Item:

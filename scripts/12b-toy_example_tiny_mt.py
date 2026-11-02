@@ -443,14 +443,17 @@ def main(args: argparse.Namespace):
             batches = make_batches(train, args.max_tokens, rng)
         batch = collate(batches.pop(), args.device)
         start_t = clock()
-        logits = model(batch["src"], batch["tgt_in"])
-        ce = torch.nn.functional.cross_entropy(
-            logits.reshape(-1, logits.shape[-1]),
-            batch["tgt_out"].reshape(-1),
-            ignore_index=PAD,
-            label_smoothing=args.label_smoothing,
-        )
+        with torch.set_grad_enabled(args.decode == "teacher"):
+            logits = model(batch["src"], batch["tgt_in"])
+            ce = torch.nn.functional.cross_entropy(
+                logits.reshape(-1, logits.shape[-1]),
+                batch["tgt_out"].reshape(-1),
+                ignore_index=PAD,
+                label_smoothing=args.label_smoothing,
+            )
         interval["ce"].append(ce.item())
+        if args.decode != "teacher":
+            start_t = clock()
         grad_norms = None
         logging_time = 0.0
         if args.loss == "ce":

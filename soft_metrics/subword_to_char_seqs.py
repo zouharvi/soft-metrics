@@ -10,6 +10,10 @@ import torch
 from soft_metrics.utils import plot_probability_sequences
 
 
+class ZeroMassError(ValueError):
+    pass
+
+
 def naive_subword_to_char(
     probabilities: torch.Tensor,
     sampled_paths: list[torch.Tensor],
@@ -136,7 +140,7 @@ def top_p_sample_sequences(
 def build_prefix_index(
     token_characters: Sequence[Sequence[int]], character_vocab_size: int
 ) -> dict[tuple[int, ...], tuple[list[int], list[int]]]:
-    prefix_members: dict[tuple[int, ...], tuple[list[int], list[int]]] = {}
+    prefix_members = {}
     for token_id, characters in enumerate(token_characters):
         characters = tuple(characters)
         for offset, character in enumerate(characters):
@@ -234,33 +238,36 @@ def token_to_char_probs(
             else probabilities.new_zeros((0, character_vocab_size))
         )
         # sanity check: tokens sequence probability of the current path matches it corresponding character sequence probability
-        with torch.no_grad():
-            character_indices = torch.tensor(
-                observed_characters, dtype=torch.long, device=probabilities.device
-            ).unsqueeze(1)
-            character_log_probability = (
-                lattice.gather(1, character_indices).double().log().sum()
-            )
-            token_log_probability = (
-                probabilities[: path.shape[0]]
-                .gather(1, path.to(device=probabilities.device).unsqueeze(1))
-                .double()
-                .log()
-                .sum()
-            )
-
-            probability_checks.append(
-                torch.isclose(
-                    character_log_probability,
-                    token_log_probability,
-                    rtol=1e-5,
-                    atol=1e-6,
+        if check:
+            with torch.no_grad():
+                character_indices = torch.tensor(
+                    observed_characters, dtype=torch.long, device=probabilities.device
+                ).unsqueeze(1)
+                character_log_probability = (
+                    lattice.gather(1, character_indices).double().log().sum()
                 )
-            )
+                token_log_probability = (
+                    probabilities[: path.shape[0]]
+                    .gather(1, path.to(device=probabilities.device).unsqueeze(1))
+                    .double()
+                    .log()
+                    .sum()
+                )
+
+                probability_checks.append(
+                    torch.isclose(
+                        character_log_probability,
+                        token_log_probability,
+                        rtol=1e-5,
+                        atol=1e-6,
+                    )
+                )
         results.append(lattice)
 
     if masses and (torch.stack(masses) <= 0).any().item():
-        raise ValueError("sampled token prefix has zero mass in its token distribution")
+        raise ZeroMassError(
+            "sampled token prefix has zero mass in its token distribution"
+        )
     if (
         check
         and probability_checks

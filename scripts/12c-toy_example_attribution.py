@@ -27,6 +27,7 @@ from soft_metrics.compute import (
     soft_position_matches,
 )
 from soft_metrics.subword_to_char_seqs import (
+    ZeroMassError,
     naive_subword_to_char,
     token_to_char_probs,
 )
@@ -501,9 +502,12 @@ def process_item(
     chrf_corrupted = hard_chrf(hyp, ref) * 100
 
     times = {}
-    source_tokens, output_tokens, nll, logit_grad = soft_attribution(
-        model, tokenizer, prompt_ids, decoded_ids, ref, token_units, times, args
-    )
+    try:
+        source_tokens, output_tokens, nll, logit_grad = soft_attribution(
+            model, tokenizer, prompt_ids, decoded_ids, ref, token_units, times, args
+        )
+    except ZeroMassError:
+        return "zero_mass"
     times["soft_path_center"] = (
         times["forward"] + times["conversion_path"] + times["backward_soft_path_center"]
     )
@@ -602,7 +606,7 @@ def paired_bootstrap(a: list[float], b: list[float], args) -> dict:
 
 
 def rank_summary(sides: list[dict]) -> dict:
-    summary: dict = {"n": len(sides)}
+    summary = {"n": len(sides)}
     for method in sides[0]["ranks"] if sides else []:
         ranks = [
             (x["ranks"][method], len(x["scores"]["random"]))
@@ -646,7 +650,7 @@ def saturation(aligned: list[dict]) -> dict:
 
 def summarize(items: list[dict], skipped: dict, args: argparse.Namespace) -> dict:
     aligned = [x for x in items if x["output"]["ranks"] is not None]
-    summary: dict = {
+    summary = {
         "config": {
             "force_decode": args.force_decode,
             "reference": args.reference,

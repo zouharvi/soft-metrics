@@ -95,7 +95,7 @@ def optimize(
     logits = logits.clone().requires_grad_(True)
     opt = torch.optim.Adam([logits], lr=args.lr)
     start = decode(logits.argmax(-1).tolist(), vocab)
-    history: dict = {key: [] for key in CURVE_KEYS}
+    history = {key: [] for key in CURVE_KEYS}
     elapsed = 0.0
 
     def record() -> str:
@@ -201,7 +201,7 @@ def run(data: list[Item], methods: dict[str, list[str]], args: argparse.Namespac
             )
         )
 
-    results: dict = {
+    results = {
         "items": {
             "ref": [o["ref"] for o in outputs],
             "start": [o["start"] for o in outputs],
@@ -224,7 +224,9 @@ def plot_curve(ax, x: list, res: dict, key: str, method: str):
 
 
 def plot(results: dict, args: argparse.Namespace):
-    num_evals = len(next(iter(results["random"].values()))["chrf_argmax"])
+    num_evals = len(
+        next(m for s in BASELINE_METHODS for m in results[s].values())["chrf_argmax"]
+    )
     steps = [i * args.eval_every for i in range(num_evals)]
     plt.rcParams["font.family"] = "serif"
     for name, (setting, panels) in PLOTS.items():
