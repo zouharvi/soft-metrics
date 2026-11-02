@@ -1,7 +1,6 @@
 import argparse
 import collections
 import functools
-import html
 import json
 import math
 import os
@@ -20,7 +19,13 @@ import tqdm
 from simalign import SentenceAligner
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
-from soft_metrics.compute import APPROX, hard_chrf, soft_chrf
+from soft_metrics.compute import (
+    APPROX,
+    hard_chrf,
+    soft_char_matches,
+    soft_chrf,
+    soft_position_matches,
+)
 from soft_metrics.subword_to_char_seqs import (
     naive_subword_to_char,
     token_to_char_probs,
@@ -45,6 +50,9 @@ METHOD_LABELS = (
     | {f"{m}_gxi": f"{label}, grad×input" for m, label in GRADIENT_LABELS.items()}
     | {
         "soft_path_center_ig": "Soft ChrF (path, center), IG",
+        "soft_log_path_center": "Soft match (path, center), -log",
+        "soft_log_path_center_gxi": "Soft match (path, center), -log, grad×input",
+        "match_path_center": "Soft match (path, center), unmatched",
         "ce_ig": "Cross-entropy, IG",
         "attention": "Attention",
         "occlusion": "Occlusion (hard ChrF)",
@@ -60,16 +68,10 @@ PRIMARY = {
 AGREEMENT = ("soft_path_center", "occlusion")
 
 
-def clean(text: str) -> str:
-    text = re.sub(r"<br\s*/?>", " ", text)
-    text = re.sub(r"<[^>]+>", "", text)
-    return " ".join(html.unescape(text).split())
-
-
 def load_data(args: argparse.Namespace) -> list[tuple[str, str]]:
     pairs = [
-        (clean(item.src), clean(ref))
-        for item in get_data_raw()
+        (item.src, ref)
+        for item in get_data_raw(cleaned=True)
         if item.langs == LANGS and item.src
         for ref in [
             item.ref if args.reference == "human" else item.systems.get(args.reference)
@@ -376,6 +378,23 @@ def soft_attribution(
         ).tolist()
         if method == "soft_path_center":
             logit_grad = grad_logits.norm(dim=-1).tolist()
+
+    start_t = clock()
+    positions = soft_position_matches(
+        conversions["path"], setup["ref"], approx="center"
+    )
+    log_score = -torch.log(torch.cat(positions) + args.log_eps).mean()
+    (grad_embeds,) = torch.autograd.grad(log_score, embeds, retain_graph=True)
+    times["backward_soft_log_path_center"] = clock() - start_t
+    for suffix, values in gradient_scores(grad_embeds, embeds).items():
+        source_tokens["soft_log_path_center" + suffix] = values
+    unmatched = 1 - soft_char_matches(positions, len(conversions["path"])).detach()
+    output_tokens["match_path_center"] = [
+        chars.mean().item()
+        for chars in unmatched.split(
+            [len(setup["token_chars"][c]) for c in setup["path"].tolist()]
+        )
+    ]
 
     if args.ig_steps:
         start_t = clock()
@@ -854,6 +873,7 @@ if __name__ == "__main__":
     parser.add_argument("--tune-size", type=int, default=40)
     parser.add_argument("--temperature", type=float, default=1.0)
     parser.add_argument("--ig-steps", type=int, default=16)
+    parser.add_argument("--log-eps", type=float, default=1e-3)
     parser.add_argument("--bootstrap", type=int, default=10_000)
     parser.add_argument("--pos", nargs="+", default=["NOUN", "VERB"])
     parser.add_argument("--min-words", type=int, default=10)

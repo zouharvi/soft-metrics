@@ -1,3 +1,5 @@
+import html
+import re
 import statistics
 from collections.abc import Sequence
 from typing import NamedTuple
@@ -13,7 +15,22 @@ class Item(NamedTuple):
     systems: dict[str, str] = {}
 
 
-def get_data_raw() -> list[Item]:
+def clean(text: str) -> str:
+    text = re.sub(r"<br\s*/?>", " ", text)
+    text = re.sub(r"<[^>]+>", "", text)
+    return " ".join(html.unescape(text).split())
+
+
+def clean_item(item: Item) -> Item:
+    return item._replace(
+        ref=clean(item.ref),
+        hyps=sorted({clean(x) for x in item.hyps} - {""}),
+        src=clean(item.src),
+        systems={k: c for k, v in item.systems.items() if (c := clean(v))},
+    )
+
+
+def get_data_raw(cleaned: bool = False) -> list[Item]:
     import contextlib
     import glob
     import json
@@ -76,11 +93,11 @@ def get_data_raw() -> list[Item]:
                 Item(**{k: v for k, v in item.items() if k in Item._fields})
                 for item in json.load(f)
             ]
-    return data_items
+    return [clean_item(x) for x in data_items] if cleaned else data_items
 
 
-def get_data_default() -> list[Item]:
-    data = get_data_raw()
+def get_data_default(cleaned: bool = False) -> list[Item]:
+    data = get_data_raw(cleaned)
     # reference length at least 10 words for stability
     data = [
         x

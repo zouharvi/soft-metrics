@@ -71,11 +71,10 @@ def soft_match(
     return soft_matches(hyp, ref, n, clipped=clipped, approx=approx)[n - 1]
 
 
-def soft_match_clip(
+def soft_match_positions(
     ngram_matches: torch.Tensor,
     hyp_ngram_matches: torch.Tensor,
     approx: APPROX,
-    max_possible: int | torch.Tensor,
 ) -> torch.Tensor:
     c_h = hyp_ngram_matches.sum(dim=-1)  # mu_h
     c_r = ngram_matches.sum(dim=-1)  # mu_r
@@ -99,7 +98,42 @@ def soft_match_clip(
         else:
             raise ValueError(f"Unknown approx: {approx}")
 
-    raw_match = (raw_match_tensor / torch.clamp(c_h, min=1e-8)).sum(dim=-1)
+    return raw_match_tensor / torch.clamp(c_h, min=1e-8)
+
+
+def soft_position_matches(
+    hyp: torch.Tensor,
+    ref: torch.Tensor,
+    N: int = 6,
+    approx: APPROX = "center",
+) -> list[torch.Tensor]:
+    return [
+        soft_match_positions(ngram_matches, hyp_ngram_matches, approx)
+        for ngram_matches, hyp_ngram_matches in zip(
+            ngram_match_matrices(hyp, ref, N), ngram_match_matrices(hyp, hyp, N)
+        )
+    ]
+
+
+def soft_char_matches(positions: list[torch.Tensor], length: int) -> torch.Tensor:
+    total = positions[0].new_zeros(length)
+    count = positions[0].new_zeros(length)
+    for n, matches in enumerate(positions, start=1):
+        for offset in range(n):
+            total[offset : offset + len(matches)] += matches
+            count[offset : offset + len(matches)] += 1
+    return total / count
+
+
+def soft_match_clip(
+    ngram_matches: torch.Tensor,
+    hyp_ngram_matches: torch.Tensor,
+    approx: APPROX,
+    max_possible: int | torch.Tensor,
+) -> torch.Tensor:
+    raw_match = soft_match_positions(ngram_matches, hyp_ngram_matches, approx).sum(
+        dim=-1
+    )
 
     unclipped_match = ngram_matches.sum((-2, -1))
     if isinstance(max_possible, torch.Tensor):

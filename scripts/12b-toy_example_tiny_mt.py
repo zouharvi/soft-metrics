@@ -24,6 +24,12 @@ from tokenizers import (
 )
 
 from soft_metrics.compute import soft_chrf
+from soft_metrics.compute_baselines import (
+    casas_loss,
+    soft_dtw_loss,
+    wang_loss,
+    zhukov_loss,
+)
 from soft_metrics.subword_to_char_seqs import (
     path_char_probs,
     path_positions,
@@ -42,6 +48,12 @@ TEST_SETS = [
 SPECIALS = ["<pad>", "<s>", "</s>", "<unk>"]
 PAD, BOS, EOS, UNK = 0, 1, 2, 3
 BLOCKED = [PAD, BOS, UNK]
+BASELINE_LOSSES = {
+    "zhukov": lambda hyp, ref: zhukov_loss(hyp, ref, smooth=True),
+    "casas": casas_loss,
+    "wang": wang_loss,
+    "soft_dtw": soft_dtw_loss,
+}
 
 
 def read_segments(text: str) -> list[str]:
@@ -236,26 +248,42 @@ class Translator(torch.nn.Module):
             self.embed(ids) * self.scale + self.positions[: ids.shape[1]]
         )
 
+    def embed_soft(self, probs: torch.Tensor) -> torch.Tensor:
+        return self.dropout(
+            probs @ self.embed.weight * self.scale + self.positions[: probs.shape[1]]
+        )
+
     def encode(self, src: torch.Tensor) -> torch.Tensor:
         return self.transformer.encoder(
             self.embed_tokens(src), src_key_padding_mask=src == PAD
         )
 
-    def decode(
-        self, memory: torch.Tensor, src: torch.Tensor, tgt_in: torch.Tensor
+    def decode_embedded(
+        self,
+        memory: torch.Tensor,
+        src: torch.Tensor,
+        embedded: torch.Tensor,
+        padding: torch.Tensor,
     ) -> torch.Tensor:
         mask = torch.nn.Transformer.generate_square_subsequent_mask(
-            tgt_in.shape[1], device=tgt_in.device
+            embedded.shape[1], device=embedded.device
         )
         out = self.transformer.decoder(
-            self.embed_tokens(tgt_in),
+            embedded,
             memory,
             tgt_mask=mask,
             tgt_is_causal=True,
-            tgt_key_padding_mask=tgt_in == PAD,
+            tgt_key_padding_mask=padding,
             memory_key_padding_mask=src == PAD,
         )
         return out @ self.embed.weight.T
+
+    def decode(
+        self, memory: torch.Tensor, src: torch.Tensor, tgt_in: torch.Tensor
+    ) -> torch.Tensor:
+        return self.decode_embedded(
+            memory, src, self.embed_tokens(tgt_in), tgt_in == PAD
+        )
 
     def forward(self, src: torch.Tensor, tgt_in: torch.Tensor) -> torch.Tensor:
         return self.decode(self.encode(src), src, tgt_in)
@@ -284,6 +312,60 @@ def soft_loss(logits: torch.Tensor, batch: dict, tables: dict, num_chars: int, a
         ref_lengths=lengths,
     )
     return 1 - scores.mean()
+
+
+def mask_pattern(step: int, args) -> tuple[int, int]:
+    patterns = [tuple(map(int, p.split(":"))) for p in args.mask_schedule.split(",")]
+    return patterns[min((step - 1) * len(patterns) // args.steps, len(patterns) - 1)]
+
+
+def soft_decode(
+    model: Translator,
+    batch: dict,
+    pattern: tuple[int, int],
+    rng: random.Random,
+    args,
+) -> torch.Tensor:
+    src, tgt_in, tgt_out = batch["src"], batch["tgt_in"], batch["tgt_out"]
+    vocab_size = model.embed.num_embeddings
+    memory = model.encode(src)
+    unmasked, masked = pattern
+    shift = rng.randrange(unmasked + masked)
+    inputs = [torch.nn.functional.one_hot(tgt_in[:, 0], vocab_size).float()]
+    outputs = []
+    for t in range(tgt_in.shape[1]):
+        if (t + shift) % (unmasked + masked) >= unmasked:
+            output = torch.nn.functional.one_hot(tgt_out[:, t], vocab_size).float()
+        else:
+            logits = model.decode_embedded(
+                memory,
+                src,
+                model.embed_soft(torch.stack(inputs, dim=1)),
+                tgt_in[:, : t + 1] == PAD,
+            )[:, -1]
+            logits = mask_blocked(logits.float())
+            output = (
+                torch.nn.functional.gumbel_softmax(logits, tau=args.gumbel_tau)
+                if args.decode == "gumbel"
+                else logits.softmax(-1)
+            )
+        outputs.append(output)
+        inputs.append(output)
+    return torch.stack(outputs, dim=1)
+
+
+def baseline_loss(probs: torch.Tensor, batch: dict, args) -> torch.Tensor:
+    return torch.stack(
+        [
+            BASELINE_LOSSES[args.loss](
+                hyp[target != PAD],
+                torch.nn.functional.one_hot(
+                    target[target != PAD], probs.shape[-1]
+                ).float(),
+            )
+            for hyp, target in zip(probs, batch["tgt_out"])
+        ]
+    ).mean()
 
 
 @torch.no_grad()
@@ -339,10 +421,16 @@ def main(args: argparse.Namespace):
     test = encode(test_pairs, tokenizer, tables, space, None)
 
     model = Translator(tokenizer.get_vocab_size(), args).to(args.device)
+    if args.init_from:
+        model.load_state_dict(torch.load(args.init_from, map_location=args.device))
     optimizer = torch.optim.Adam(model.parameters(), lr=args.lr, betas=(0.9, 0.98))
     scheduler = torch.optim.lr_scheduler.LambdaLR(
         optimizer,
-        lambda step: min((step + 1) / args.warmup, math.sqrt(args.warmup / (step + 1))),
+        lambda step: (
+            min((step + 1) / args.warmup, math.sqrt(args.warmup / (step + 1)))
+            if args.warmup
+            else 1.0
+        ),
     )
 
     rng = random.Random(args.seed)
@@ -367,6 +455,16 @@ def main(args: argparse.Namespace):
         logging_time = 0.0
         if args.loss == "ce":
             loss = ce
+        elif args.loss in BASELINE_LOSSES:
+            soft_start = clock()
+            probs = (
+                mask_blocked(logits.float()).softmax(-1)
+                if args.decode == "teacher"
+                else soft_decode(model, batch, mask_pattern(step, args), rng, args)
+            )
+            loss = soft = baseline_loss(probs, batch, args)
+            soft_times.append(clock() - soft_start)
+            interval["soft"].append(soft.item())
         else:
             soft_start = clock()
             soft = soft_loss(logits, batch, tables, num_chars, args)
@@ -441,6 +539,8 @@ def main(args: argparse.Namespace):
         model.load_state_dict(best_state)
     else:
         best_step = args.steps
+    if args.save_model:
+        torch.save(model.state_dict(), args.save_model)
     hyps = translate(model, test, tokenizer, args)
     refs = [x["de"] for x in test]
     results = {
@@ -473,7 +573,16 @@ def main(args: argparse.Namespace):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--loss", choices=["ce", "soft", "mix"], default="mix")
+    parser.add_argument(
+        "--loss", choices=["ce", "soft", "mix", *BASELINE_LOSSES], default="mix"
+    )
+    parser.add_argument(
+        "--decode", choices=["teacher", "soft", "gumbel"], default="teacher"
+    )
+    parser.add_argument("--mask-schedule", default="1:0")
+    parser.add_argument("--gumbel-tau", type=float, default=1.0)
+    parser.add_argument("--init-from", default=None)
+    parser.add_argument("--save-model", default=None)
     parser.add_argument("--lam", type=float, default=3.0)
     parser.add_argument("--lam-warmup", type=float, default=0.1)
     parser.add_argument(

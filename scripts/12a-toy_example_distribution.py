@@ -13,17 +13,30 @@ import tqdm
 
 from soft_metrics.compute import (
     APPROX,
+    hard_bleu,
     hard_chrf,
     hard_chrf_expected,
     reinforce_grad,
     soft_chrf,
 )
+from soft_metrics.compute_baselines import (
+    casas_loss,
+    soft_dtw_loss,
+    wang_loss,
+    zhukov_loss,
+)
 from soft_metrics.utils import Item, get_data_default, mean_and_ci, str_to_tensor
 
 SOFT_METHODS = ["soft_upper", "soft_center", "soft_lower"]
+BASELINE_LOSSES = {
+    "zhukov": zhukov_loss,
+    "casas": casas_loss,
+    "wang": wang_loss,
+    "soft_dtw": soft_dtw_loss,
+}
 BASELINE_METHODS = {
-    "random": ["reinforce_10", "reinforce_100", "reinforce_1000"],
-    "reorder": ["ce"],
+    "random": ["reinforce_10", "reinforce_100", "reinforce_1000", *BASELINE_LOSSES],
+    "reorder": ["ce", *BASELINE_LOSSES],
 }
 METHOD_STYLES = {
     "soft_upper": ("Soft ChrF (upper)", "darkgreen", "-"),
@@ -33,6 +46,10 @@ METHOD_STYLES = {
     "reinforce_100": ("REINFORCE ×100", "#fd8d3c", "--"),
     "reinforce_1000": ("REINFORCE ×1k", "#e6550d", "--"),
     "ce": ("Cross-entropy", "black", "--"),
+    "zhukov": ("Zhukov et al.", "#6a51a3", ":"),
+    "casas": ("Casas et al.", "#807dba", ":"),
+    "wang": ("Wang et al.", "#238b45", ":"),
+    "soft_dtw": ("Soft-DTW", "#636363", ":"),
 }
 PLOTS = {
     "plot_start_random_distribution": (
@@ -43,14 +60,23 @@ PLOTS = {
         "reorder",
         [("step", "chrf_argmax"), ("step", "changed")],
     ),
+    "plot_start_random_distribution_bleu": (
+        "random",
+        [("step", "bleu_argmax"), ("time", "bleu_argmax")],
+    ),
+    "plot_start_reordered_reference_bleu": (
+        "reorder",
+        [("step", "bleu_argmax"), ("step", "changed")],
+    ),
 }
 AXIS_LABELS = {
     "step": "Step",
     "time": "Time (s)",
     "chrf_argmax": r"hard-ChrF $\uparrow$",
+    "bleu_argmax": r"hard-BLEU $\uparrow$",
     "changed": "Changed characters",
 }
-CURVE_KEYS = ["time", "chrf_argmax", "chrf_expected", "changed"]
+CURVE_KEYS = ["time", "chrf_argmax", "bleu_argmax", "chrf_expected", "changed"]
 ITEM_KEYS = ["hyp", "steps_to_threshold", "time_to_threshold"]
 
 
@@ -78,6 +104,7 @@ def optimize(
             hyp = decode(probs.argmax(-1).tolist(), vocab)
             history["time"].append(elapsed)
             history["chrf_argmax"].append(hard_chrf(hyp, ref) * 100)
+            history["bleu_argmax"].append(hard_bleu(hyp, ref) * 100)
             history["chrf_expected"].append(
                 hard_chrf_expected(probs, ref_tensor, samples=args.expected_samples)
                 * 100
@@ -95,6 +122,8 @@ def optimize(
         elif method in SOFT_METHODS:
             approx = cast(APPROX, method.removeprefix("soft_"))
             (-soft_chrf(probs, ref_tensor, approx=approx)).backward()
+        elif method in BASELINE_LOSSES:
+            BASELINE_LOSSES[method](probs, ref_tensor).backward()
         else:
             logits.grad = -reinforce_grad(
                 probs.detach(),
@@ -123,7 +152,7 @@ def run_item(
     args: argparse.Namespace,
 ) -> dict:
     item_i, item = indexed_item
-    ref = " ".join(item.ref.split())
+    ref = item.ref
     vocab = sorted(set(ref))
     words = ref.split()
     random.Random(item_i).shuffle(words)
@@ -230,9 +259,9 @@ def main(args: argparse.Namespace):
             plot(json.load(f), args)
         return
 
-    data = random.Random(args.seed).sample(get_data_default(), k=args.items)
+    data = random.Random(args.seed).sample(get_data_default(cleaned=True), k=args.items)
     methods = {
-        setting: SOFT_METHODS + baselines
+        setting: [m for m in SOFT_METHODS + baselines if m in args.methods]
         for setting, baselines in BASELINE_METHODS.items()
     }
 
@@ -247,6 +276,12 @@ def main(args: argparse.Namespace):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--items", type=int, default=200)
+    parser.add_argument(
+        "--methods",
+        nargs="+",
+        choices=list(METHOD_STYLES),
+        default=[m for m in METHOD_STYLES if m not in BASELINE_LOSSES],
+    )
     parser.add_argument("--steps", type=int, default=500)
     parser.add_argument("--eval-every", type=int, default=10)
     parser.add_argument("--lr", type=float, default=0.1)
