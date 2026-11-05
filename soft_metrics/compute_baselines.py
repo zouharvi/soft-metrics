@@ -1,0 +1,76 @@
+import math
+
+import torch
+
+from soft_metrics.compute import ngram_match_matrices
+
+WANG_WEIGHTS = (0.1, 0.3, 0.3, 0.3)
+
+
+def expected_overlaps(
+    hyp: torch.Tensor, ref: torch.Tensor, N: int
+) -> list[torch.Tensor]:
+    overlaps = []
+    for matches, ref_matches in zip(
+        ngram_match_matrices(hyp, ref, N), ngram_match_matrices(ref, ref, N)
+    ):
+        counts = ref_matches.sum(-1)
+        others = 1 + matches.sum(0, keepdim=True) - matches
+        overlaps.append((matches / counts * (counts / others).clamp(max=1.0)).sum())
+    return overlaps
+
+
+def casas_matches(
+    cross: torch.Tensor, hyp_self: torch.Tensor, ref_self: torch.Tensor
+) -> torch.Tensor:
+    hyp_valid = (1 - hyp_self.triu(1)).prod(0)
+    ref_valid = (1 - ref_self.triu(1)).prod(0)
+    hyp_counts = hyp_valid * hyp_self.sum(-1)
+    ref_counts = ref_valid * ref_self.sum(-1)
+    return torch.minimum(
+        cross * hyp_counts[:, None] * ref_valid[None],
+        cross * ref_counts[None] * hyp_valid[:, None],
+    ).sum()
+
+
+def casas_overlaps(hyp: torch.Tensor, ref: torch.Tensor, N: int) -> list[torch.Tensor]:
+    return [
+        casas_matches(cross, hyp_self, ref_self)
+        for cross, hyp_self, ref_self in zip(
+            ngram_match_matrices(hyp, ref, N),
+            ngram_match_matrices(hyp, hyp, N),
+            ngram_match_matrices(ref, ref, N),
+        )
+    ]
+
+
+def bleu_from_overlaps(
+    overlaps: list[torch.Tensor],
+    hyp: torch.Tensor,
+    ref: torch.Tensor,
+    weights: tuple[float, ...],
+) -> torch.Tensor:
+    log_precisions = torch.stack(
+        [(overlap / (hyp.shape[0] - n)).add(1e-8).log() for n, overlap in enumerate(overlaps)]
+    )
+    brevity = 1.0 if hyp.shape[0] > ref.shape[0] else math.exp(1 - ref.shape[0] / hyp.shape[0])
+    used = log_precisions.new_tensor(weights[: len(overlaps)])
+    return brevity * (used / used.sum() * log_precisions).sum().exp()
+
+
+def zhukov_bleu(hyp: torch.Tensor, ref: torch.Tensor, N: int = 4) -> torch.Tensor:
+    return bleu_from_overlaps(expected_overlaps(hyp, ref, N), hyp, ref, (1 / N,) * N)
+
+
+def wang_bleu(
+    hyp: torch.Tensor,
+    ref: torch.Tensor,
+    weights: tuple[float, ...] = WANG_WEIGHTS,
+) -> torch.Tensor:
+    return bleu_from_overlaps(
+        expected_overlaps(hyp, ref, len(weights)), hyp, ref, weights
+    )
+
+
+def casas_bleu(hyp: torch.Tensor, ref: torch.Tensor, N: int = 4) -> torch.Tensor:
+    return bleu_from_overlaps(casas_overlaps(hyp, ref, N), hyp, ref, (1 / N,) * N)
