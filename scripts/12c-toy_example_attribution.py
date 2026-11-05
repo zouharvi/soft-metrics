@@ -26,6 +26,12 @@ from soft_metrics.compute import (
     soft_chrf,
     soft_position_matches,
 )
+from soft_metrics.compute_baselines import (
+    casas_loss,
+    soft_dtw_loss,
+    wang_loss,
+    zhukov_loss,
+)
 from soft_metrics.subword_to_char_seqs import (
     ZeroMassError,
     naive_subword_to_char,
@@ -41,11 +47,27 @@ PROMPT = (
 CONVERSIONS = {"path": "path", "dp": "DP"}
 APPROXES = ["upper", "center", "lower"]
 SOFT_METHODS = [f"soft_{c}_{a}" for c in CONVERSIONS for a in APPROXES]
+BASELINE_LOSSES = {
+    "zhukov": zhukov_loss,
+    "wang": wang_loss,
+    "casas": casas_loss,
+    "soft_dtw": soft_dtw_loss,
+}
+REINFORCE_SAMPLES = {"reinforce_100": 100, "reinforce_1000": 1000}
+BASELINE_METHODS = [*BASELINE_LOSSES, *REINFORCE_SAMPLES]
 GRADIENT_LABELS = {
     f"soft_{c}_{a}": f"Soft ChrF ({name}, {a})"
     for c, name in CONVERSIONS.items()
     for a in APPROXES
-} | {"ce": "Cross-entropy"}
+} | {
+    "ce": "Cross-entropy",
+    "zhukov": "Zhukov et al.",
+    "wang": "Wang et al.",
+    "casas": "Casas et al.",
+    "soft_dtw": "Soft-DTW",
+    "reinforce_100": "REINFORCE ×100",
+    "reinforce_1000": "REINFORCE ×1k",
+}
 METHOD_LABELS = (
     GRADIENT_LABELS
     | {f"{m}_gxi": f"{label}, grad×input" for m, label in GRADIENT_LABELS.items()}
@@ -63,8 +85,30 @@ METHOD_LABELS = (
     }
 )
 PRIMARY = {
-    "source": [("soft_path_center", "ce")],
-    "output": {"translation": [], "reference": [("soft_path_center", "ce")]},
+    "source": [
+        ("soft_path_center", "ce"),
+        ("soft_log_path_center", "ce"),
+        ("soft_log_path_center", "soft_path_center"),
+        ("soft_log_path_center", "attention"),
+        *[("soft_log_path_center", b) for b in BASELINE_METHODS],
+        *[("soft_path_center", b) for b in BASELINE_METHODS],
+    ],
+    "output": {
+        "translation": [
+            ("match_path_center", "soft_path_center"),
+            ("match_path_center", "length"),
+            ("match_path_center", "occlusion"),
+            ("match_path_center", "absent"),
+            *[("match_path_center", b) for b in BASELINE_METHODS],
+            *[("soft_path_center", b) for b in BASELINE_METHODS],
+        ],
+        "reference": [
+            ("soft_path_center", "ce"),
+            ("match_path_center", "ce"),
+            ("match_path_center", "soft_path_center"),
+            ("match_path_center", "length"),
+        ],
+    },
 }
 AGREEMENT = ("soft_path_center", "occlusion")
 
@@ -75,7 +119,9 @@ def load_data(args: argparse.Namespace) -> list[tuple[str, str]]:
         for item in get_data_raw(cleaned=True)
         if item.langs == LANGS and item.src
         for ref in [
-            item.ref if args.reference == "human" else item.systems.get(args.reference)
+            item.ref
+            if args.reference in ["human", "clean"]
+            else item.systems.get(args.reference)
         ]
         if ref
     ]
@@ -291,22 +337,27 @@ def soft_setup(tokenizer, full_probs, decoded_ids, ref, args) -> dict:
     missing = ~(top_ids == path_ids[:, None]).any(dim=-1)
     top_ids[missing, -1] = path_ids[missing]
     vocab_ids = sorted(set(top_ids.flatten().tolist()))
-    column = {v: i for i, v in enumerate(vocab_ids)}
-    strings = token_strings(tokenizer, vocab_ids)
+    vocab_strings = token_strings(tokenizer, vocab_ids)
+    strings = sorted(set(vocab_strings))
+    string_ids = {s: i for i, s in enumerate(strings)}
+    column = {v: string_ids[s] for v, s in zip(vocab_ids, vocab_strings)}
     chars = sorted(set("".join(strings)) | set(ref))
     char_ids = {c: i for i, c in enumerate(chars)}
+    end_of_token = len(chars)
+    ref_chars = str_to_tensor(ref, chars).to(full_probs.device)
     return {
         "top_ids": top_ids,
         "columns": torch.tensor(
             [[column[v] for v in row] for row in top_ids.tolist()],
             device=full_probs.device,
         ),
-        "vocab_size": len(vocab_ids),
-        "token_chars": [[char_ids[c] for c in s] for s in strings],
-        "num_chars": len(chars),
+        "vocab_size": len(strings),
+        "strings": strings,
+        "token_chars": [[char_ids[c] for c in s] + [end_of_token] for s in strings],
+        "num_chars": len(chars) + 1,
         "path": torch.tensor([column[t] for t in decoded_ids], dtype=torch.long),
         "length": len("".join(token_strings(tokenizer, decoded_ids))),
-        "ref": str_to_tensor(ref, chars).to(full_probs.device),
+        "ref": torch.nn.functional.pad(ref_chars, (0, 1)),
     }
 
 
@@ -315,26 +366,58 @@ def top_k_probs(full_probs: torch.Tensor, setup: dict) -> torch.Tensor:
     top_probs = top_probs / top_probs.sum(-1, keepdim=True)
     return torch.zeros(
         len(top_probs), setup["vocab_size"], device=full_probs.device
-    ).scatter(1, setup["columns"], top_probs)
+    ).scatter_add(1, setup["columns"], top_probs)
 
 
 def char_probs(probs: torch.Tensor, setup: dict, conversion: str) -> torch.Tensor:
     if conversion == "path":
-        return token_to_char_probs(
+        lattice = token_to_char_probs(
             probs,
             [setup["path"]],
             setup["token_chars"],
             setup["num_chars"],
             check=False,
         )[0]
+        lengths = torch.tensor(
+            [len(setup["token_chars"][c]) for c in setup["path"].tolist()]
+        )
+        keep = torch.ones(len(lattice), dtype=torch.bool)
+        keep[lengths.cumsum(0) - 1] = False
+        return lattice[keep.to(lattice.device)]
     return naive_subword_to_char(
         probs,
         [],
-        setup["token_chars"],
+        [c[:-1] for c in setup["token_chars"]],
         setup["num_chars"],
         skip_zero=True,
         max_length=setup["length"],
     )
+
+
+def reinforce_score(
+    probs: torch.Tensor, setup: dict, ref: str, samples: int
+) -> torch.Tensor:
+    sampled = torch.multinomial(probs.detach(), samples, replacement=True)
+    rewards = torch.tensor(
+        [
+            hard_chrf("".join(setup["strings"][c] for c in sample), ref)
+            for sample in sampled.T.tolist()
+        ],
+        device=probs.device,
+    )
+    log_probs = probs.gather(1, sampled).log().sum(0)
+    return ((rewards - rewards.mean()) * log_probs).mean()
+
+
+def attribution_score(
+    method: str, conversions: dict, probs: torch.Tensor, setup: dict, ref: str
+) -> torch.Tensor:
+    if method in BASELINE_LOSSES:
+        return -BASELINE_LOSSES[method](conversions["path"], setup["ref"])
+    if method in REINFORCE_SAMPLES:
+        return reinforce_score(probs, setup, ref, REINFORCE_SAMPLES[method])
+    _, conversion, approx = method.split("_")
+    return soft_chrf(conversions[conversion], setup["ref"], approx=cast(APPROX, approx))
 
 
 def soft_attribution(
@@ -353,7 +436,7 @@ def soft_attribution(
     times["forward"] = clock() - start_t
 
     conversions = {}
-    for conversion in CONVERSIONS:
+    for conversion in args.conversions:
         start_t = clock()
         conversions[conversion] = char_probs(probs, setup, conversion)
         times[f"conversion_{conversion}"] = clock() - start_t
@@ -362,12 +445,10 @@ def soft_attribution(
     source_tokens = {"attention": attention[start:-1].mean(dim=0).tolist()}
     output_tokens = {}
     logit_grad = []
-    for method in SOFT_METHODS:
-        _, conversion, approx = method.split("_")
+    soft_methods = [m for m in SOFT_METHODS if m.split("_")[1] in args.conversions]
+    for method in soft_methods + BASELINE_METHODS:
         start_t = clock()
-        score = soft_chrf(
-            conversions[conversion], setup["ref"], approx=cast(APPROX, approx)
-        )
+        score = attribution_score(method, conversions, probs, setup, ref)
         grad_embeds, grad_probs, grad_logits = torch.autograd.grad(
             score, [embeds, probs, logits], retain_graph=True
         )
@@ -393,7 +474,7 @@ def soft_attribution(
     output_tokens["match_path_center"] = [
         chars.mean().item()
         for chars in unmatched.split(
-            [len(setup["token_chars"][c]) for c in setup["path"].tolist()]
+            [len(setup["token_chars"][c]) - 1 for c in setup["path"].tolist()]
         )
     ]
 
@@ -490,6 +571,8 @@ def process_item(
     clean_ids, _ = encode_prompt(tokenizer, src, [])
     prompt_ids, token_units = encode_prompt(tokenizer, text, units)
     clean_hyp = tokenizer.decode(translate(model, tokenizer, clean_ids, args)).strip()
+    if args.reference == "clean":
+        ref = clean_hyp
     hyp_ids = translate(model, tokenizer, prompt_ids, args)
     ref_ids = tokenizer(ref, add_special_tokens=False)["input_ids"]
     decoded_ids = ref_ids if args.force_decode == "reference" else hyp_ids
@@ -497,6 +580,8 @@ def process_item(
     if not hyp_ids or not decoded_ids or "" in decoded_strings:
         return "empty_output"
     hyp = tokenizer.decode(hyp_ids).strip()
+    if args.reference == "clean" and hyp == clean_hyp:
+        return "unchanged"
     if langid.classify(hyp)[0] != "de" or langid.classify(clean_hyp)[0] != "de":
         return "not_german"
     chrf_corrupted = hard_chrf(hyp, ref) * 100
@@ -684,21 +769,29 @@ def summarize(items: list[dict], skipped: dict, args: argparse.Namespace) -> dic
             key: mean_and_ci([x["times"][key] for x in items if key in x["times"]])
             for key in sorted({k for x in items for k in x["times"]})
         },
-        "primary": {"source": {}, "output": {}},
+        "primary": primary_comparisons(items, args.force_decode, args),
     }
+    return summary
+
+
+def primary_comparisons(
+    items: list[dict], force_decode: str, args: argparse.Namespace
+) -> dict:
+    primary = {"source": {}, "output": {}}
     for a, b in PRIMARY["source"]:
         pairs = [x["source"]["ranks"] for x in items if b in x["source"]["ranks"]]
         if pairs:
-            summary["primary"]["source"][f"{a}_vs_{b}"] = paired_bootstrap(
+            primary["source"][f"{a}_vs_{b}"] = paired_bootstrap(
                 [1 / r[a] for r in pairs], [1 / r[b] for r in pairs], args
             )
-    for a, b in PRIMARY["output"][args.force_decode]:
-        ranks = [x["output"]["ranks"] for x in aligned]
-        if ranks:
-            summary["primary"]["output"][f"{a}_vs_{b}"] = paired_bootstrap(
-                [1 / r[a] for r in ranks], [1 / r[b] for r in ranks], args
+    ranks = [x["output"]["ranks"] for x in items if x["output"]["ranks"] is not None]
+    for a, b in PRIMARY["output"][force_decode]:
+        pairs = [r for r in ranks if b in r]
+        if pairs:
+            primary["output"][f"{a}_vs_{b}"] = paired_bootstrap(
+                [1 / r[a] for r in pairs], [1 / r[b] for r in pairs], args
             )
-    if args.force_decode == "translation":
+    if force_decode == "translation":
         taus = [
             cast(
                 Any,
@@ -710,11 +803,11 @@ def summarize(items: list[dict], skipped: dict, args: argparse.Namespace) -> dic
             for x in items
             if len(x["output"]["words"]) > 1
         ]
-        summary["primary"]["output"]["agreement_kendall_tau"] = {
+        primary["output"]["agreement_kendall_tau"] = {
             "methods": list(AGREEMENT),
             "tau": mean_and_ci([float(t) for t in taus if math.isfinite(t)]),
         }
-    return summary
+    return primary
 
 
 def window(n: int, center: int, size: int) -> tuple[int, int]:
@@ -803,7 +896,7 @@ def plot_examples(items: list[dict], args: argparse.Namespace):
         plot_block(
             ax_source,
             source["units"],
-            method_rows(source, ["soft_path_center", "soft_dp_center", "ce"]),
+            method_rows(source, ["soft_log_path_center", "soft_path_center", "ce"]),
             "Source (English)",
             source["target"],
             args.example_window,
@@ -813,7 +906,9 @@ def plot_examples(items: list[dict], args: argparse.Namespace):
         plot_block(
             ax_output,
             words,
-            method_rows(output, ["soft_path_center", "soft_dp_center", "occlusion"]),
+            method_rows(
+                output, ["match_path_center", "soft_path_center", "ce", "occlusion"]
+            ),
             f"{x['decoded'].capitalize()} (German), force-decoded",
             output["aligned"][0]
             if output["aligned"]
@@ -828,9 +923,17 @@ def plot_examples(items: list[dict], args: argparse.Namespace):
 
 def main(args: argparse.Namespace):
     os.chdir(os.path.dirname(os.path.abspath(__file__)) + "/..")
-    if args.plot_only:
+    if args.from_items:
         with open(os.path.join(args.out_dir, "items.json")) as f:
-            plot_examples(json.load(f), args)
+            items = json.load(f)
+        with open(os.path.join(args.out_dir, "summary.json")) as f:
+            summary = json.load(f)
+        summary["primary"] = primary_comparisons(
+            items, summary["config"]["force_decode"], args
+        )
+        with open(os.path.join(args.out_dir, "summary.json"), "w") as f:
+            json.dump(summary, f, indent=2, ensure_ascii=False)
+        plot_examples(items, args)
         return
 
     data = load_data(args)
@@ -847,6 +950,7 @@ def main(args: argparse.Namespace):
     )
 
     rng = random.Random(args.seed)
+    torch.manual_seed(args.seed)
     items = []
     skipped = collections.Counter()
     for src, ref in tqdm.tqdm(data):
@@ -873,6 +977,9 @@ if __name__ == "__main__":
         "--force-decode", choices=["translation", "reference"], default="translation"
     )
     parser.add_argument("--reference", default="human")
+    parser.add_argument(
+        "--conversions", nargs="+", choices=list(CONVERSIONS), default=list(CONVERSIONS)
+    )
     parser.add_argument("--split", choices=["eval", "tune"], default="eval")
     parser.add_argument("--tune-size", type=int, default=40)
     parser.add_argument("--temperature", type=float, default=1.0)
@@ -890,5 +997,5 @@ if __name__ == "__main__":
         "--device", default="cuda" if torch.cuda.is_available() else "cpu"
     )
     parser.add_argument("--out-dir", default="computed/toy_outputs/12c")
-    parser.add_argument("--plot-only", action="store_true")
+    parser.add_argument("--from-items", action="store_true")
     main(parser.parse_args())

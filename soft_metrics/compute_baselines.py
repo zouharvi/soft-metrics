@@ -4,6 +4,8 @@ import torch
 
 from soft_metrics.compute import ngram_match_matrices
 
+WANG_WEIGHTS = (0.1, 0.3, 0.3, 0.3)
+
 
 def expected_overlaps(
     hyp: torch.Tensor, ref: torch.Tensor, N: int
@@ -33,7 +35,7 @@ def zhukov_loss(
 def wang_loss(
     hyp: torch.Tensor,
     ref: torch.Tensor,
-    weights: tuple[float, ...] = (0.1, 0.3, 0.3, 0.3),
+    weights: tuple[float, ...] = WANG_WEIGHTS,
 ) -> torch.Tensor:
     overlaps = expected_overlaps(hyp, ref, len(weights))
     return -sum(
@@ -55,21 +57,58 @@ def casas_matches(
     ).sum()
 
 
+def casas_overlaps(hyp: torch.Tensor, ref: torch.Tensor, N: int) -> list[torch.Tensor]:
+    return [
+        casas_matches(cross, hyp_self, ref_self)
+        for cross, hyp_self, ref_self in zip(
+            ngram_match_matrices(hyp, ref, N),
+            ngram_match_matrices(hyp, hyp, N),
+            ngram_match_matrices(ref, ref, N),
+        )
+    ]
+
+
 def casas_loss(
     hyp: torch.Tensor, ref: torch.Tensor, N: int = 4, eps: float = 1e-8
 ) -> torch.Tensor:
     precisions = [
-        casas_matches(cross, hyp_self, ref_self) / (hyp.shape[0] - n)
-        for n, (cross, hyp_self, ref_self) in enumerate(
-            zip(
-                ngram_match_matrices(hyp, ref, N),
-                ngram_match_matrices(hyp, hyp, N),
-                ngram_match_matrices(ref, ref, N),
-            )
-        )
+        overlap / (hyp.shape[0] - n)
+        for n, overlap in enumerate(casas_overlaps(hyp, ref, N))
     ]
     score = torch.stack(precisions).add(1e-8).log().mean().exp()
     return -torch.log(score + eps)
+
+
+def bleu_from_overlaps(
+    overlaps: list[torch.Tensor],
+    hyp: torch.Tensor,
+    ref: torch.Tensor,
+    weights: tuple[float, ...],
+) -> torch.Tensor:
+    log_precisions = torch.stack(
+        [(overlap / (hyp.shape[0] - n)).add(1e-8).log() for n, overlap in enumerate(overlaps)]
+    )
+    brevity = 1.0 if hyp.shape[0] > ref.shape[0] else math.exp(1 - ref.shape[0] / hyp.shape[0])
+    used = log_precisions.new_tensor(weights[: len(overlaps)])
+    return brevity * (used / used.sum() * log_precisions).sum().exp()
+
+
+def zhukov_bleu(hyp: torch.Tensor, ref: torch.Tensor, N: int = 4) -> torch.Tensor:
+    return bleu_from_overlaps(expected_overlaps(hyp, ref, N), hyp, ref, (1 / N,) * N)
+
+
+def wang_bleu(
+    hyp: torch.Tensor,
+    ref: torch.Tensor,
+    weights: tuple[float, ...] = WANG_WEIGHTS,
+) -> torch.Tensor:
+    return bleu_from_overlaps(
+        expected_overlaps(hyp, ref, len(weights)), hyp, ref, weights
+    )
+
+
+def casas_bleu(hyp: torch.Tensor, ref: torch.Tensor, N: int = 4) -> torch.Tensor:
+    return bleu_from_overlaps(casas_overlaps(hyp, ref, N), hyp, ref, (1 / N,) * N)
 
 
 def soft_dtw_loss(

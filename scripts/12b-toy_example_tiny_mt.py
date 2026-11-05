@@ -114,22 +114,26 @@ def train_tokenizer(texts: list[str], vocab_size: int) -> Tokenizer:
     return tokenizer
 
 
-def character_tables(tokenizer: Tokenizer, device: str) -> tuple[dict, int, int]:
+def character_tables(
+    tokenizer: Tokenizer, device: str
+) -> tuple[dict, int, set[int]]:
     strings = [
         "" if i < len(SPECIALS) else (tokenizer.id_to_token(i) or "").replace("▁", " ")
         for i in range(tokenizer.get_vocab_size())
     ]
     chars = sorted(set("".join(strings)))
     char_ids = {c: i for i, c in enumerate(chars)}
-    token_chars = [[char_ids[c] for c in s] for s in strings]
-    return path_tables(token_chars, len(chars), device), len(chars), char_ids[" "]
+    end_of_token = len(chars)
+    token_chars = [[char_ids[c] for c in s] + [end_of_token] for s in strings]
+    tables = path_tables(token_chars, len(chars) + 1, device)
+    return tables, len(chars) + 1, {char_ids[" "], end_of_token}
 
 
 def encode(
     pairs: list[list[str]],
     tokenizer: Tokenizer,
     tables: dict,
-    space: int,
+    skipped: set[int],
     max_len: int | None,
 ) -> list:
     examples = []
@@ -142,7 +146,7 @@ def encode(
                 *path_positions(path, tables),
                 [c for t in path for c in tables["token_characters"][t]],
             )
-            if char != space
+            if char not in skipped
         ]
         positions, prefixes, chars = (
             (list(x) for x in zip(*kept)) if kept else ([], [], [])
@@ -314,6 +318,11 @@ def soft_loss(logits: torch.Tensor, batch: dict, tables: dict, num_chars: int, a
     return 1 - scores.mean()
 
 
+def mixed_loss(ce: torch.Tensor, soft: torch.Tensor, step: int, args) -> torch.Tensor:
+    weight = min(1.0, step / max(args.lam_warmup * args.steps, 1))
+    return ce + args.lam * weight * soft
+
+
 def mask_pattern(step: int, args) -> tuple[int, int]:
     patterns = [tuple(map(int, p.split(":"))) for p in args.mask_schedule.split(",")]
     return patterns[min((step - 1) * len(patterns) // args.steps, len(patterns) - 1)]
@@ -415,10 +424,10 @@ def main(args: argparse.Namespace):
     dev_pairs = random.Random(0).sample(data["valid"], k=args.dev_size)
     test_pairs = data["test"][: args.test_size or None]
     tokenizer = train_tokenizer([t for p in train_pairs for t in p], args.vocab_size)
-    tables, num_chars, space = character_tables(tokenizer, args.device)
-    train = encode(train_pairs, tokenizer, tables, space, args.max_len)
-    dev = encode(dev_pairs, tokenizer, tables, space, None)
-    test = encode(test_pairs, tokenizer, tables, space, None)
+    tables, num_chars, skipped = character_tables(tokenizer, args.device)
+    train = encode(train_pairs, tokenizer, tables, skipped, args.max_len)
+    dev = encode(dev_pairs, tokenizer, tables, skipped, None)
+    test = encode(test_pairs, tokenizer, tables, skipped, None)
 
     model = Translator(tokenizer.get_vocab_size(), args).to(args.device)
     if args.init_from:
@@ -443,7 +452,7 @@ def main(args: argparse.Namespace):
             batches = make_batches(train, args.max_tokens, rng)
         batch = collate(batches.pop(), args.device)
         start_t = clock()
-        with torch.set_grad_enabled(args.decode == "teacher"):
+        with torch.set_grad_enabled(args.decode == "teacher" or args.with_ce):
             logits = model(batch["src"], batch["tgt_in"])
             ce = torch.nn.functional.cross_entropy(
                 logits.reshape(-1, logits.shape[-1]),
@@ -452,7 +461,7 @@ def main(args: argparse.Namespace):
                 label_smoothing=args.label_smoothing,
             )
         interval["ce"].append(ce.item())
-        if args.decode != "teacher":
+        if args.decode != "teacher" and not args.with_ce:
             start_t = clock()
         grad_norms = None
         logging_time = 0.0
@@ -465,7 +474,8 @@ def main(args: argparse.Namespace):
                 if args.decode == "teacher"
                 else soft_decode(model, batch, mask_pattern(step, args), rng, args)
             )
-            loss = soft = baseline_loss(probs, batch, args)
+            soft = baseline_loss(probs, batch, args)
+            loss = mixed_loss(ce, soft, step, args) if args.with_ce else soft
             soft_times.append(clock() - soft_start)
             interval["soft"].append(soft.item())
         else:
@@ -479,8 +489,7 @@ def main(args: argparse.Namespace):
                     logits[eos], batch["tgt_out"][eos]
                 )
             else:
-                weight = min(1.0, step / max(args.lam_warmup * args.steps, 1))
-                loss = ce + args.lam * weight * soft
+                loss = mixed_loss(ce, soft, step, args)
                 if step % args.eval_every == 0:
                     logging_start = clock()
                     params = [p for p in model.parameters() if p.requires_grad]
@@ -503,9 +512,10 @@ def main(args: argparse.Namespace):
                     }
                     logging_time = clock() - logging_start
         optimizer.zero_grad()
-        loss.backward()
-        torch.nn.utils.clip_grad_norm_(model.parameters(), args.clip)
-        optimizer.step()
+        if loss.requires_grad:
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), args.clip)
+            optimizer.step()
         scheduler.step()
         step_times.append(clock() - start_t - logging_time)
 
@@ -586,6 +596,7 @@ if __name__ == "__main__":
     parser.add_argument("--gumbel-tau", type=float, default=1.0)
     parser.add_argument("--init-from", default=None)
     parser.add_argument("--save-model", default=None)
+    parser.add_argument("--with-ce", action="store_true")
     parser.add_argument("--lam", type=float, default=3.0)
     parser.add_argument("--lam-warmup", type=float, default=0.1)
     parser.add_argument(
