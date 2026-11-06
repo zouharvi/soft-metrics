@@ -63,13 +63,13 @@ def get_data_raw() -> list[Item]:
     return data_items
 
 
-def get_data_default() -> list[Item]:
+def get_data_default(min_length:int, max_length:int) -> list[Item]:
     data = get_data_raw()
     # reference length at least 10 words for stability
     data = [
         x
         for x in data
-        if len(x.ref.split()) >= 10 and len(x.ref.split()) < 50 and len(x.hyps) >= 10
+        if len(x.ref.split()) >= min_length and len(x.ref.split()) < max_length and len(x.hyps) >= min_length
     ]
     return data
 

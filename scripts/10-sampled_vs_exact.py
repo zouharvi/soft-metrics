@@ -135,20 +135,31 @@ def position_tv(input_t: torch.Tensor, target_t: torch.Tensor) -> torch.Tensor:
     return 0.5 * (character_difference + absent_difference).mean()
 
 
-def normalized_exact_match(dp: torch.Tensor, sampled: torch.Tensor) -> torch.Tensor:
-    """Return mean positional overlap divided by DP's mean self-overlap.
-
-    Inputs share a character vocabulary; missing positions have zero mass.
-    Empty or zero-mass DP distributions have undefined self-overlap and fail.
+def expected_character_match(
+    q_exact: torch.Tensor,
+    q_stochastic: torch.Tensor,
+    normalize: bool = False,
+) -> torch.Tensor:
     """
-    max_length = max(dp.shape[0], sampled.shape[0])
-    dp = F.pad(dp, (0, 0, 0, max_length - dp.shape[0]))
-    sampled = F.pad(sampled, (0, 0, 0, max_length - sampled.shape[0]))
-    if max_length == 0 or not torch.any(dp != 0):
-        raise ValueError("Normalized exact match requires nonzero DP mass")
-    overlap = (dp * sampled).sum(dim=-1).mean()
-    self_overlap = dp.square().sum(dim=-1).mean()
-    return overlap / self_overlap
+    Args:
+        q_exact:      [T_E, C] DP character distributions.
+        q_stochastic: [T_S, C] stochastic character distributions.
+        normalize:    Average ECM over shared positions.
+
+    Returns:
+        Scalar ECM score.
+    """
+    if q_exact.shape[-1] != q_stochastic.shape[-1]:
+        raise ValueError("Character vocabulary sizes must match")
+
+    T = min(q_exact.shape[0], q_stochastic.shape[0])
+
+    if T == 0:
+        return q_exact.new_tensor(0.0)
+
+    match = (q_exact[:T] * q_stochastic[:T]).sum(dim=-1)
+
+    return match.mean() if normalize else match.sum()
 
 
 if __name__ == "__main__":
@@ -173,6 +184,7 @@ if __name__ == "__main__":
         sampling_times = []
         kl_divs_s = []
         exact_matches_s = []
+        expected_exact_character_matches_s = []
         tv_distances_s = []
         
         for data_split in data_splits:
@@ -181,6 +193,7 @@ if __name__ == "__main__":
 
             kl_divs = 0.0
             exact_matches = 0.0
+            expected_exact_character_matches = 0.0
             tv_distances = 0.0
             n_samples = 0
             sampling_seconds = 0.0
@@ -236,7 +249,8 @@ if __name__ == "__main__":
 
                 kl = position_kl(res_approx, res_dp)
                 kl_divs += kl.item()
-                exact_matches += normalized_exact_match(res_dp, res_approx).item()
+                exact_matches += expected_character_match(res_dp, res_approx, normalize=True).item()
+                expected_exact_character_matches += expected_character_match(res_dp, res_approx).item()
                 tv_distances += position_tv(res_approx, res_dp).item()
                 n_samples+=1
 
@@ -249,24 +263,26 @@ if __name__ == "__main__":
                 #         "Exact Char Probability",
                 #     ],
                 # )
-            if n_samples:
-                print("Mean KL(DP||sampled): ", kl_divs / n_samples)
+            #if n_samples:
+                # print("Mean KL(DP||sampled): ", kl_divs / n_samples)
                 kl_divs_s.append(kl_divs / n_samples)
-                print("Mean normalized exact match: ", exact_matches / n_samples)
+            #    print("Mean normalized exact match: ", exact_matches / n_samples)
                 exact_matches_s.append(exact_matches / n_samples)
-                print("Mean total variation distance: ", tv_distances / n_samples)
+            #    print("Mean expected exact character match (ECM): ", expected_exact_character_matches / n_samples)
+                expected_exact_character_matches_s.append(expected_exact_character_matches / n_samples)
+            #    print("Mean total variation distance: ", tv_distances / n_samples)
                 tv_distances_s.append(tv_distances / n_samples)
-            else:
+            if not n_samples:
                 print("No data points processed.")
-            print(f"Performance over {n_samples} data points (CPU wall time):")
-            for label, seconds in (
-                ("Path sampling", sampling_seconds),
-                ("Approximate character conversion", conversion_seconds),
-                ("Total sampling pipeline", sampling_seconds + conversion_seconds),
-                ("DP", dp_seconds)
-            ):
-                average_ms = 1000 * seconds / n_samples if n_samples else 0.0
-                print(f"  {label}: {seconds:.3f} s total, {average_ms:.3f} ms/data point")
+            # print(f"Performance over {n_samples} data points (CPU wall time):")
+            # for label, seconds in (
+            #     ("Path sampling", sampling_seconds),
+            #     ("Approximate character conversion", conversion_seconds),
+            #     ("Total sampling pipeline", sampling_seconds + conversion_seconds),
+            #     ("DP", dp_seconds)
+            # ):
+            #     average_ms = 1000 * seconds / n_samples if n_samples else 0.0
+            #     print(f"  {label}: {seconds:.3f} s total, {average_ms:.3f} ms/data point")
 
             dp_times.append(dp_seconds)
             sampling_times.append(sampling_seconds + conversion_seconds)
@@ -277,6 +293,8 @@ if __name__ == "__main__":
         print(f"KL : {mean(kl_divs_s)} ")
         if exact_matches_s:
             print(f"Normalized exact match: {mean(exact_matches_s)}")
+        if expected_exact_character_matches_s:
+            print(f"Expected exact character match (ECM): {mean(expected_exact_character_matches_s)}")
         if tv_distances_s:
             print(f"Total variation distance: {mean(tv_distances_s)}")
 
