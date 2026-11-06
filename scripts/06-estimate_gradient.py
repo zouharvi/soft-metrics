@@ -20,7 +20,7 @@ from soft_metrics.compute import (
     soft_chrf,
     soft_rouge,
 )
-from soft_metrics.compute_baselines import (
+from soft_metrics.compute_others import (
     casas_bleu,
     wang_bleu,
     zhukov_bleu,
