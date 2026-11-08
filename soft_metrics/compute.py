@@ -63,6 +63,8 @@ def soft_match(
             hyp_ngram_matches
             * hyp_char_matches[k : k + len_h - n + 1, k : k + len_h - n + 1]
         )
+    diag_mask = torch.eye(len_h - n + 1, dtype=torch.bool, device=hyp.device)
+    hyp_ngram_matches = hyp_ngram_matches.masked_fill(diag_mask, 1.0)
 
     c_h = hyp_ngram_matches.sum(dim=1)  # mu_h
     c_r = ngram_matches.sum(dim=1)  # mu_r
@@ -416,8 +418,9 @@ def soft_bleu(
         else:
             if prec.item() <= 1e-8:
                 smooth_value *= 0.5
-            smoothed_prec = smooth_value / total_ngrams
-            log_precisions_sum += torch.log(torch.clamp(prec, min=smoothed_prec))
+                smoothed_prec = smooth_value / total_ngrams
+                prec = torch.clamp(prec, min=smoothed_prec)
+            log_precisions_sum += torch.log(prec)
 
     effective_n = min(N, len_h, len_r)
     if effective_n == 0:
