@@ -2,112 +2,84 @@ import math
 
 import torch
 
+from soft_metrics.compute import ngram_match_matrices
 
-def _get_ngram_matches(hyp: torch.Tensor, ref: torch.Tensor, n: int) -> torch.Tensor:
-    len_h, _ = hyp.shape
-    len_r, _ = ref.shape
-    if len_h < n or len_r < n:
-        return torch.tensor(0.0, device=hyp.device)
-    char_matches = hyp @ ref.T
-    ngram_matches = torch.ones(len_h - n + 1, len_r - n + 1, device=hyp.device)
-    for k in range(n):
-        ngram_matches = (
-            ngram_matches * char_matches[k : k + len_h - n + 1, k : k + len_r - n + 1]
-        )
-    return ngram_matches
+WANG_WEIGHTS = (0.1, 0.3, 0.3, 0.3)
 
 
-def soft_bleu_lower_zhukov(
-    hyp: torch.Tensor, ref: torch.Tensor, N: int = 4
+def expected_overlaps(
+    hyp: torch.Tensor, ref: torch.Tensor, N: int
+) -> list[torch.Tensor]:
+    overlaps = []
+    for matches, ref_matches in zip(
+        ngram_match_matrices(hyp, ref, N), ngram_match_matrices(ref, ref, N)
+    ):
+        counts = ref_matches.sum(-1)
+        others = 1 + matches.sum(0, keepdim=True) - matches
+        overlaps.append((matches / counts * (counts / others).clamp(max=1.0)).sum())
+    return overlaps
+
+
+def casas_matches(
+    cross: torch.Tensor, hyp_self: torch.Tensor, ref_self: torch.Tensor
 ) -> torch.Tensor:
-    """
-    Implements a differentiable lower bound for expected BLEU score.
-    (Zhukov et al., 2017)
-    """
-    len_h, _ = hyp.shape
-    len_r, _ = ref.shape
-    if len_h == 0 or len_r == 0:
-        return torch.tensor(0.0, device=hyp.device)
-
-    brevity = 1.0 if len_h > len_r else math.exp(1 - len_r / len_h)
-    log_precisions_sum = torch.tensor(0.0, device=hyp.device)
-
-    for n in range(1, N + 1):
-        total_ngrams = len_h - n + 1
-        if total_ngrams <= 0:
-            break
-
-        ngram_matches = _get_ngram_matches(hyp, ref, n)
-        hyp_ngram_matches = _get_ngram_matches(hyp, hyp, n)
-
-        c_r = ngram_matches.sum(dim=1)
-        c_h = hyp_ngram_matches.sum(dim=1)
-
-        match_sum = torch.minimum(c_h, c_r).sum()
-        prec = match_sum / total_ngrams
-        log_precisions_sum += torch.log(prec + 1e-8)
-
-    effective_n = min(N, len_h, len_r)
-    if effective_n == 0:
-        return torch.tensor(0.0, device=hyp.device)
-    return brevity * torch.exp(log_precisions_sum / effective_n)
+    hyp_valid = (1 - hyp_self.triu(1)).prod(0)
+    ref_valid = (1 - ref_self.triu(1)).prod(0)
+    hyp_counts = hyp_valid * hyp_self.sum(-1)
+    ref_counts = ref_valid * ref_self.sum(-1)
+    return torch.minimum(
+        cross * hyp_counts[:, None] * ref_valid[None],
+        cross * ref_counts[None] * hyp_valid[:, None],
+    ).sum()
 
 
-def soft_bleu_casas(hyp: torch.Tensor, ref: torch.Tensor, N: int = 4) -> torch.Tensor:
-    """
-    Implements the differentiable BLEU loss using expected unclipped n-gram overlap.
-    (Casas et al., 2018)
-    """
-    len_h, _ = hyp.shape
-    len_r, _ = ref.shape
-    if len_h == 0 or len_r == 0:
-        return torch.tensor(0.0, device=hyp.device)
-
-    brevity = 1.0 if len_h > len_r else math.exp(1 - len_r / len_h)
-    log_precisions_sum = torch.tensor(0.0, device=hyp.device)
-
-    for n in range(1, N + 1):
-        total_ngrams = len_h - n + 1
-        if total_ngrams <= 0:
-            break
-
-        ngram_matches = _get_ngram_matches(hyp, ref, n)
-        match_sum = ngram_matches.sum()
-        prec = match_sum / total_ngrams
-        log_precisions_sum += torch.log(prec + 1e-8)
-
-    effective_n = min(N, len_h, len_r)
-    if effective_n == 0:
-        return torch.tensor(0.0, device=hyp.device)
-    return brevity * torch.exp(log_precisions_sum / effective_n)
+def casas_overlaps(hyp: torch.Tensor, ref: torch.Tensor, N: int) -> list[torch.Tensor]:
+    return [
+        casas_matches(cross, hyp_self, ref_self)
+        for cross, hyp_self, ref_self in zip(
+            ngram_match_matrices(hyp, ref, N),
+            ngram_match_matrices(hyp, hyp, N),
+            ngram_match_matrices(ref, ref, N),
+        )
+    ]
 
 
-def soft_bleu_wang(hyp: torch.Tensor, ref: torch.Tensor, N: int = 4) -> torch.Tensor:
-    """
-    Implements Differentiable Expected BLEU (DEBLEU).
-    (Wang et al., 2019)
-    """
-    len_h, _ = hyp.shape
-    len_r, _ = ref.shape
-    if len_h == 0 or len_r == 0:
-        return torch.tensor(0.0, device=hyp.device)
+def bleu_from_overlaps(
+    overlaps: list[torch.Tensor],
+    hyp: torch.Tensor,
+    ref: torch.Tensor,
+    weights: tuple[float, ...],
+) -> torch.Tensor:
+    if not overlaps:
+        return hyp.new_zeros(())
+    log_precisions = torch.stack(
+        [
+            (overlap / (hyp.shape[0] - n)).add(1e-8).log()
+            for n, overlap in enumerate(overlaps)
+        ]
+    )
+    brevity = (
+        1.0
+        if hyp.shape[0] > ref.shape[0]
+        else math.exp(1 - ref.shape[0] / hyp.shape[0])
+    )
+    used = log_precisions.new_tensor(weights[: len(overlaps)])
+    return brevity * (used / used.sum() * log_precisions).sum().exp()
 
-    brevity = 1.0 if len_h > len_r else math.exp(1 - len_r / len_h)
-    log_precisions_sum = torch.tensor(0.0, device=hyp.device)
 
-    for n in range(1, N + 1):
-        total_ngrams = len_h - n + 1
-        if total_ngrams <= 0:
-            break
+def zhukov_bleu(hyp: torch.Tensor, ref: torch.Tensor, N: int = 4) -> torch.Tensor:
+    return bleu_from_overlaps(expected_overlaps(hyp, ref, N), hyp, ref, (1 / N,) * N)
 
-        ngram_matches = _get_ngram_matches(hyp, ref, n)
-        # Wang approximates by taking the max matching over the reference
-        match_sum = ngram_matches.max(dim=1).values.sum()
 
-        prec = match_sum / total_ngrams
-        log_precisions_sum += torch.log(prec + 1e-8)
+def wang_bleu(
+    hyp: torch.Tensor,
+    ref: torch.Tensor,
+    weights: tuple[float, ...] = WANG_WEIGHTS,
+) -> torch.Tensor:
+    return bleu_from_overlaps(
+        expected_overlaps(hyp, ref, len(weights)), hyp, ref, weights
+    )
 
-    effective_n = min(N, len_h, len_r)
-    if effective_n == 0:
-        return torch.tensor(0.0, device=hyp.device)
-    return brevity * torch.exp(log_precisions_sum / effective_n)
+
+def casas_bleu(hyp: torch.Tensor, ref: torch.Tensor, N: int = 4) -> torch.Tensor:
+    return bleu_from_overlaps(casas_overlaps(hyp, ref, N), hyp, ref, (1 / N,) * N)

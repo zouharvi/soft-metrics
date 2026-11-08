@@ -11,6 +11,23 @@ from soft_metrics import utils
 APPROX = Literal["upper", "lower", "center"]
 
 
+def ngram_match_matrices(
+    a: torch.Tensor,
+    b: torch.Tensor,
+    N: int,
+) -> list[torch.Tensor]:
+    char_matches = a @ b.transpose(-2, -1)
+    matrices = []
+    ngram_matches = char_matches
+    for n in range(1, min(N, a.shape[-2], b.shape[-2]) + 1):
+        if n > 1:
+            ngram_matches = (
+                ngram_matches[..., :-1, :-1] * char_matches[..., n - 1 :, n - 1 :]
+            )
+        matrices.append(ngram_matches)
+    return matrices
+
+
 def soft_match(
     hyp: torch.Tensor,  # (len_h, Sigma/Vocab)
     ref: torch.Tensor,  # (len_r, Sigma/Vocab)
