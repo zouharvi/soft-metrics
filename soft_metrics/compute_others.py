@@ -1,3 +1,4 @@
+import collections
 import math
 
 import torch
@@ -5,6 +6,46 @@ import torch
 from soft_metrics.compute import ngram_match_matrices
 
 WANG_WEIGHTS = (0.1, 0.3, 0.3, 0.3)
+
+
+def zhukov_overlaps(
+    hyp: torch.Tensor, ref: torch.Tensor, N: int
+) -> list[torch.Tensor]:
+    len_h = hyp.shape[0]
+    len_r = ref.shape[0]
+    max_l = min(len_h, len_r)
+    ref_ids = ref.argmax(dim=-1).tolist()
+    a_1 = hyp[:, ref_ids]
+
+    overlaps = []
+    for n in range(1, min(N, len_h, len_r) + 1):
+        if max_l - n + 1 <= 0:
+            break
+        cur = a_1[: max_l - (n - 1), : len_r - (n - 1)].clone()
+        for i in range(1, n):
+            mul = a_1[i : max_l - (n - 1 - i), i : len_r - (n - 1 - i)]
+            cur = cur * mul
+
+        current_length = len_r - n + 1
+        cnt = collections.Counter(
+            tuple(ref_ids[i + j] for j in range(n)) for i in range(current_length)
+        )
+        picked = set()
+        occurrence = []
+        for i in range(current_length):
+            n_gram = tuple(ref_ids[i + j] for j in range(n))
+            val = 0.0
+            if n_gram not in picked:
+                val = float(cnt[n_gram])
+                picked.add(n_gram)
+            occurrence.append(val)
+        r_cnt = hyp.new_tensor(occurrence).unsqueeze(0)
+
+        a_div = -cur + torch.sum(cur, dim=0, keepdim=True) + 1.0
+        second_arg = r_cnt / a_div
+        term = torch.minimum(cur, cur * second_arg)
+        overlaps.append(term.sum())
+    return overlaps
 
 
 def expected_overlaps(
@@ -68,7 +109,7 @@ def bleu_from_overlaps(
 
 
 def zhukov_bleu(hyp: torch.Tensor, ref: torch.Tensor, N: int = 4) -> torch.Tensor:
-    return bleu_from_overlaps(expected_overlaps(hyp, ref, N), hyp, ref, (1 / N,) * N)
+    return bleu_from_overlaps(zhukov_overlaps(hyp, ref, N), hyp, ref, (1 / N,) * N)
 
 
 def wang_bleu(
