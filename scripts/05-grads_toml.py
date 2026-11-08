@@ -30,7 +30,7 @@ from soft_metrics.utils import get_data_default, tokenize
 data = random.Random(0).sample(get_data_default(), k=10)
 random.seed(0)
 
-METRICS = ["chrf", "bleu", "rouge"]
+METRICS = ["bleu", "rouge"]
 SAMPLE_COUNTS = [1, 100, 1_000, 10_000]
 FD_COUNTS = [1]
 MASTER_K = 100_000
@@ -273,7 +273,7 @@ out_dir = "computed"
 if not os.path.exists(out_dir):
     os.makedirs(out_dir)
 
-toml_path = os.path.join(out_dir, "data_grad.toml")
+toml_path = os.path.join(out_dir, "data_grads.toml")
 with open(toml_path, "w") as f:
     toml.dump(final_results, f)
 
