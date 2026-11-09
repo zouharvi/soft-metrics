@@ -30,7 +30,6 @@ from soft_metrics.compute import (
     hard_rouge,
     soft_chrf,
     soft_matches,
-    soft_rouge,
 )
 from soft_metrics.compute_others import casas_loss, wang_loss, zhukov_loss
 from soft_metrics.subword_to_char_seqs import (
@@ -58,18 +57,38 @@ REINFORCE_REWARDS = {
 }
 
 
-def soft_bleu_loss(hyp: torch.Tensor, ref: torch.Tensor) -> torch.Tensor:
-    matches = soft_matches(hyp, ref, 4, clipped=True)[: min(4, len(hyp), len(ref))]
-    precisions = [(m + 1) / (len(hyp) - n + 2) for n, m in enumerate(matches, start=1)]
-    return -torch.stack(precisions).add(1e-8).log().mean().exp()
+def token_tensors(
+    probs: torch.Tensor, batch: dict
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    mask = batch["tgt_out"] != PAD
+    ref = torch.nn.functional.one_hot(batch["tgt_out"], probs.shape[-1]).float()
+    return probs * mask[..., None], ref * mask[..., None], mask.sum(1)
 
 
+def soft_bleu_loss(probs: torch.Tensor, batch: dict) -> torch.Tensor:
+    hyp, ref, lengths = token_tensors(probs, batch)
+    orders = torch.arange(1, 5, device=hyp.device)
+    matches = torch.stack(
+        soft_matches(hyp, ref, 4, True, hyp_lengths=lengths, ref_lengths=lengths),
+        dim=1,
+    )
+    denominators = (lengths[:, None] - orders + 2).clamp(min=1)
+    valid = lengths[:, None] >= orders
+    log_precisions = ((matches + 1) / denominators).add(1e-8).log() * valid
+    return -(log_precisions.sum(1) / valid.sum(1)).exp().mean()
+
+
+def soft_rouge_loss(probs: torch.Tensor, batch: dict) -> torch.Tensor:
+    hyp, ref, lengths = token_tensors(probs, batch)
+    matches = soft_matches(hyp, ref, 1, True, hyp_lengths=lengths, ref_lengths=lengths)
+    return -(matches[0] / lengths).mean()
+
+
+BATCHED_LOSSES = {"soft_bleu": soft_bleu_loss, "soft_rouge": soft_rouge_loss}
 BASELINE_LOSSES = {
     "zhukov": lambda hyp, ref: zhukov_loss(hyp, ref, smooth=True),
     "casas": casas_loss,
     "wang": wang_loss,
-    "soft_bleu": soft_bleu_loss,
-    "soft_rouge": lambda hyp, ref: -soft_rouge(hyp, ref),
 }
 
 
@@ -564,6 +583,9 @@ def main(args: argparse.Namespace):
                     else soft_decode(model, batch, mask_pattern(step, args), rng, args)
                 )
                 soft = baseline_loss(probs, batch, args)
+            elif args.loss in BATCHED_LOSSES:
+                probs = mask_blocked(logits.float()).softmax(-1)
+                soft = BATCHED_LOSSES[args.loss](probs, batch)
             elif args.loss in REINFORCE_REWARDS:
                 soft = reinforce_loss(logits, batch, tokenizer, pool, args)
             else:
@@ -689,7 +711,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--loss",
-        choices=["ce", "mix", *BASELINE_LOSSES, *REINFORCE_REWARDS],
+        choices=["ce", "mix", *BASELINE_LOSSES, *BATCHED_LOSSES, *REINFORCE_REWARDS],
         default="mix",
     )
     parser.add_argument(
