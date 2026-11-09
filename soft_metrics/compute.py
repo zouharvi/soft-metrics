@@ -478,7 +478,7 @@ def hard_bleu(
 
         log_precisions_sum += math.log(prec)
 
-    effective_n = min(N, len_h, len_r)
+    effective_n = min(N, len_h)
     if effective_n == 0:
         return 0.0
 
@@ -519,7 +519,7 @@ def soft_bleu(
                 prec = torch.clamp(prec, min=smoothed_prec)
             log_precisions_sum += torch.log(prec + 1e-12)
 
-    effective_n = min(N, len_h, len_r)
+    effective_n = min(N, len_h)
     if effective_n == 0:
         return torch.tensor(0.0, device=hyp.device)
 
