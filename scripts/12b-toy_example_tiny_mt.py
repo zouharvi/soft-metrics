@@ -13,7 +13,6 @@ import tarfile
 import time
 
 import requests
-import sacrebleu
 import torch
 import tqdm
 from tokenizers import (
@@ -602,7 +601,9 @@ def main(args: argparse.Namespace):
 
         if step % args.eval_every == 0 or step == args.steps:
             hyps = translate(model, dev, tokenizer, args)
-            dev_bleu = sacrebleu.corpus_bleu(hyps, [[x["de"] for x in dev]]).score
+            dev_bleu = statistics.mean(
+                hard_bleu(h, x["de"]) * 100 for h, x in zip(hyps, dev)
+            )
             curve.append(
                 {
                     "step": step,
