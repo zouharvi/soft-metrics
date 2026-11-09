@@ -22,38 +22,40 @@ from soft_metrics.compute_others import casas_loss, wang_loss, zhukov_loss
 from soft_metrics.utils import Item, get_data_default, mean_and_ci, str_to_tensor
 
 SOFT_METRICS = {"chrf": soft_chrf, "bleu": soft_bleu, "rouge": soft_rouge}
+HARD_METRICS = {"chrf": hard_chrf, "bleu": hard_bleu, "rouge": hard_rouge}
 SOFT_METHODS = {
     f"soft_{name}_{approx}": (metric, approx)
     for name, metric in SOFT_METRICS.items()
     for approx in ["upper", "center", "lower"]
 }
 BASELINE_LOSSES = {"zhukov": zhukov_loss, "casas": casas_loss, "wang": wang_loss}
-HARD_METRICS = {
-    "chrf": hard_chrf,
-    "bleu": lambda hyp, ref: hard_bleu(list(hyp), list(ref), tokenize=False),
-    "rouge": lambda hyp, ref: hard_rouge(list(hyp), list(ref), tokenize=False),
-}
 REINFORCE_METHODS = {
-    f"reinforce_{name}_{samples}": (reward, samples)
-    for name, reward in HARD_METRICS.items()
+    f"reinforce_{name}_{samples}": (metric, samples)
+    for name, metric in HARD_METRICS.items()
     for samples in [100, 1000]
 }
 METHODS = [*SOFT_METHODS, *BASELINE_LOSSES, *REINFORCE_METHODS]
 RESULT_KEYS = [*HARD_METRICS, "time"]
 
 
-def decode(indices: list[int], vocab: list[str]) -> str:
-    return "".join(vocab[i] for i in indices)
+def separator(method: str) -> str:
+    return "" if "chrf" in method else " "
+
+
+def decode(indices: list[int], vocab: list[str], sep: str) -> str:
+    return sep.join(vocab[i] for i in indices)
 
 
 def optimize(
     init: torch.Tensor,
-    ref: str,
+    tokens: list[str],
     vocab: list[str],
+    ref: str,
     method: str,
     args: argparse.Namespace,
 ) -> dict:
-    ref_tensor = str_to_tensor(ref, vocab)
+    sep = separator(method)
+    ref_tensor = str_to_tensor(tokens, vocab)
     logits = init.clone().requires_grad_(True)
     opt = torch.optim.Adam([logits], lr=args.lr)
     elapsed = 0.0
@@ -70,12 +72,12 @@ def optimize(
             reward, samples = REINFORCE_METHODS[method]
             logits.grad = -reinforce_grad(
                 probs.detach(),
-                lambda s: reward(decode(s.tolist(), vocab), ref),
+                lambda s: reward(decode(s.tolist(), vocab, sep), ref),
                 samples,
             )
         opt.step()
         elapsed += time.perf_counter() - start_t
-    hyp = decode(logits.argmax(-1).tolist(), vocab)
+    hyp = decode(logits.argmax(-1).tolist(), vocab, sep)
     return {"hyp": hyp, "time": elapsed} | {
         name: metric(hyp, ref) * 100 for name, metric in HARD_METRICS.items()
     }
@@ -86,19 +88,29 @@ def run_item(
 ) -> dict:
     item_i, item = indexed_item
     ref = item.ref
-    vocab = sorted(set(ref))
+    tokens = {"": list(ref), " ": ref.split()}
+    vocabs = {sep: sorted(set(units)) for sep, units in tokens.items()}
     torch.manual_seed(item_i)
     inits = {
-        factor: torch.randn(round(len(ref) * factor), len(vocab))
+        (factor, sep): torch.randn(round(len(units) * factor), len(vocabs[sep]))
         for factor in args.length_factors
+        for sep, units in tokens.items()
     }
     return {
         "ref": ref,
         "runs": {
             str(factor): {
-                method: optimize(init, ref, vocab, method, args) for method in methods
+                method: optimize(
+                    inits[factor, separator(method)],
+                    tokens[separator(method)],
+                    vocabs[separator(method)],
+                    ref,
+                    method,
+                    args,
+                )
+                for method in methods
             }
-            for factor, init in inits.items()
+            for factor in args.length_factors
         },
     }
 
