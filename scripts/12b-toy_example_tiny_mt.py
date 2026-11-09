@@ -8,6 +8,7 @@ import multiprocessing
 import os
 import random
 import re
+import statistics
 import tarfile
 import time
 
@@ -73,8 +74,11 @@ BASELINE_LOSSES = {
 }
 
 
-def reward(task: tuple[str, str, str]) -> float:
-    return REINFORCE_REWARDS[task[0]](task[1], task[2])
+def reward(task: tuple[str, list[int] | str, list[int] | str]) -> float:
+    loss, hyp, ref = task
+    if loss == "reinforce_chrf":
+        return hard_chrf(hyp, ref)
+    return REINFORCE_REWARDS[loss](hyp, ref, tokenize=False)
 
 
 def read_segments(text: str) -> list[str]:
@@ -135,7 +139,7 @@ def train_tokenizer(texts: list[str], vocab_size: int) -> Tokenizer:
     return tokenizer
 
 
-def character_tables(tokenizer: Tokenizer, device: str) -> tuple[dict, int, set[int]]:
+def character_tables(tokenizer: Tokenizer, device: str) -> tuple[dict, int, int, int]:
     strings = [
         "" if i < len(SPECIALS) else (tokenizer.id_to_token(i) or "").replace("▁", " ")
         for i in range(tokenizer.get_vocab_size())
@@ -145,14 +149,15 @@ def character_tables(tokenizer: Tokenizer, device: str) -> tuple[dict, int, set[
     end_of_token = len(chars)
     token_chars = [[char_ids[c] for c in s] + [end_of_token] for s in strings]
     tables = path_tables(token_chars, len(chars) + 1, device)
-    return tables, len(chars) + 1, {char_ids[" "], end_of_token}
+    return tables, len(chars) + 1, end_of_token, char_ids[" "]
 
 
 def encode(
     pairs: list[list[str]],
     tokenizer: Tokenizer,
     tables: dict,
-    skipped: set[int],
+    end_of_token: int,
+    space: int,
     max_len: int | None,
 ) -> list:
     examples = []
@@ -165,8 +170,10 @@ def encode(
                 *path_positions(path, tables),
                 [c for t in path for c in tables["token_characters"][t]],
             )
-            if char not in skipped
+            if char != end_of_token
         ]
+        if kept and kept[0][2] == space:
+            kept = kept[1:]
         positions, prefixes, chars = (
             (list(x) for x in zip(*kept)) if kept else ([], [], [])
         )
@@ -232,6 +239,7 @@ def collate(batch: list, device: str) -> dict:
         "chars": torch.tensor([c for x in batch for c in x["chars"]], device=device),
         "lengths": [len(x["chars"]) for x in batch],
         "refs": [x["de"] for x in batch],
+        "ref_tokens": [x["tgt"][1:] for x in batch],
     }
 
 
@@ -357,17 +365,17 @@ def reinforce_loss(
         .log()
         * kept
     ).sum(2)
-    hyps = tokenizer.decode_batch(
-        [
-            [t for t, keep in zip(tokens, mask) if keep and t != EOS]
-            for tokens, mask in zip(
-                sampled.reshape(-1, width).tolist(), kept.reshape(-1, width).tolist()
-            )
-        ]
-    )
-    tasks = [
-        (args.loss, hyp, batch["refs"][i // samples]) for i, hyp in enumerate(hyps)
+    hyps = [
+        [t for t, keep in zip(tokens, mask) if keep]
+        for tokens, mask in zip(
+            sampled.reshape(-1, width).tolist(), kept.reshape(-1, width).tolist()
+        )
     ]
+    refs = batch["ref_tokens"]
+    if args.loss == "reinforce_chrf":
+        hyps = tokenizer.decode_batch([[t for t in h if t != EOS] for h in hyps])
+        refs = batch["refs"]
+    tasks = [(args.loss, hyp, refs[i // samples]) for i, hyp in enumerate(hyps)]
     rewards = torch.tensor(
         pool.map(reward, tasks, chunksize=len(tasks) // (4 * args.reward_workers) + 1),
         device=probs.device,
@@ -459,6 +467,11 @@ def translate(model: Translator, examples: list, tokenizer: Tokenizer, args) -> 
     return hyps
 
 
+def save_checkpoint(path: str, checkpoint: dict):
+    torch.save(checkpoint, f"{path}.tmp")
+    os.replace(f"{path}.tmp", path)
+
+
 def clock() -> float:
     if torch.cuda.is_available():
         torch.cuda.synchronize()
@@ -485,10 +498,10 @@ def main(args: argparse.Namespace):
     dev_pairs = random.Random(0).sample(data["valid"], k=args.dev_size)
     test_pairs = data["test"][: args.test_size or None]
     tokenizer = train_tokenizer([t for p in train_pairs for t in p], args.vocab_size)
-    tables, num_chars, skipped = character_tables(tokenizer, args.device)
-    train = encode(train_pairs, tokenizer, tables, skipped, args.max_len)
-    dev = encode(dev_pairs, tokenizer, tables, skipped, None)
-    test = encode(test_pairs, tokenizer, tables, skipped, None)
+    tables, num_chars, end_of_token, space = character_tables(tokenizer, args.device)
+    train = encode(train_pairs, tokenizer, tables, end_of_token, space, args.max_len)
+    dev = encode(dev_pairs, tokenizer, tables, end_of_token, space, None)
+    test = encode(test_pairs, tokenizer, tables, end_of_token, space, None)
 
     model = Translator(tokenizer.get_vocab_size(), args).to(args.device)
     if args.init_from:
@@ -508,7 +521,25 @@ def main(args: argparse.Namespace):
     curve, step_times, soft_times = [], [], []
     interval = {"ce": [], "soft": []}
     best_score, best_state, best_step, since_best = -1.0, None, 0, 0
-    for step in tqdm.tqdm(range(1, args.steps + 1)):
+    first_step = 1
+    checkpoint_path = os.path.join(args.out_dir, "checkpoint.pt")
+    example_ids = {id(x): i for i, x in enumerate(train)}
+    if os.path.exists(checkpoint_path):
+        checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+        model.load_state_dict(checkpoint["model"])
+        optimizer.load_state_dict(checkpoint["optimizer"])
+        scheduler.load_state_dict(checkpoint["scheduler"])
+        rng.setstate(checkpoint["rng"])
+        torch.set_rng_state(checkpoint["torch_rng"])
+        if torch.cuda.is_available():
+            torch.cuda.set_rng_state_all(checkpoint["cuda_rng"])
+        batches = [[train[i] for i in b] for b in checkpoint["batches"]]
+        curve, step_times = checkpoint["curve"], checkpoint["step_times"]
+        soft_times = checkpoint["soft_times"]
+        best_score, best_state = checkpoint["best_score"], checkpoint["best_state"]
+        best_step, since_best = checkpoint["best_step"], checkpoint["since_best"]
+        first_step = checkpoint["step"] + 1
+    for step in tqdm.tqdm(range(first_step, args.steps + 1)):
         if not batches:
             batches = make_batches(train, args.max_tokens, rng)
         batch = collate(batches.pop(), args.device)
@@ -571,11 +602,7 @@ def main(args: argparse.Namespace):
 
         if step % args.eval_every == 0 or step == args.steps:
             hyps = translate(model, dev, tokenizer, args)
-            refs = [[x["de"] for x in dev]]
-            dev_scores = {
-                "bleu": sacrebleu.corpus_bleu(hyps, refs).score,
-                "chrf": sacrebleu.corpus_chrf(hyps, refs).score,
-            }
+            dev_bleu = sacrebleu.corpus_bleu(hyps, [[x["de"] for x in dev]]).score
             curve.append(
                 {
                     "step": step,
@@ -584,18 +611,39 @@ def main(args: argparse.Namespace):
                     if interval["soft"]
                     else None,
                     "grad_norms": grad_norms,
-                    "dev_bleu": dev_scores["bleu"],
-                    "dev_chrf": dev_scores["chrf"],
+                    "dev_bleu": dev_bleu,
                 }
             )
             interval = {"ce": [], "soft": []}
-            if dev_scores["bleu"] > best_score:
-                best_score, best_step, since_best = dev_scores["bleu"], step, 0
+            if dev_bleu > best_score:
+                best_score, best_step, since_best = dev_bleu, step, 0
                 best_state = copy.deepcopy(model.state_dict())
             else:
                 since_best += 1
             if since_best >= args.patience and step >= args.min_steps:
                 break
+            save_checkpoint(
+                checkpoint_path,
+                {
+                    "step": step,
+                    "model": model.state_dict(),
+                    "optimizer": optimizer.state_dict(),
+                    "scheduler": scheduler.state_dict(),
+                    "rng": rng.getstate(),
+                    "torch_rng": torch.get_rng_state(),
+                    "cuda_rng": torch.cuda.get_rng_state_all()
+                    if torch.cuda.is_available()
+                    else None,
+                    "batches": [[example_ids[id(x)] for x in b] for b in batches],
+                    "curve": curve,
+                    "step_times": step_times,
+                    "soft_times": soft_times,
+                    "best_score": best_score,
+                    "best_state": best_state,
+                    "best_step": best_step,
+                    "since_best": since_best,
+                },
+            )
 
     model.load_state_dict(best_state)
     if args.save_model:
@@ -609,8 +657,12 @@ def main(args: argparse.Namespace):
         "best_step": best_step,
         "last_step": curve[-1]["step"] if curve else 0,
         "test": {
-            "bleu": sacrebleu.corpus_bleu(hyps, [refs]).score,
-            "chrf": sacrebleu.corpus_chrf(hyps, [refs]).score,
+            name: statistics.mean(metric(h, r) * 100 for h, r in zip(hyps, refs))
+            for name, metric in [
+                ("chrf", hard_chrf),
+                ("bleu", hard_bleu),
+                ("rouge", hard_rouge),
+            ]
         },
         "times": {
             "step": mean_and_ci(step_times),
@@ -628,6 +680,8 @@ def main(args: argparse.Namespace):
                 )
                 + "\n"
             )
+    if os.path.exists(checkpoint_path):
+        os.remove(checkpoint_path)
 
 
 if __name__ == "__main__":

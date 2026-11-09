@@ -6,7 +6,7 @@ import sys
 
 import toml
 
-from soft_metrics.compute import hard_rouge
+from soft_metrics.compute import hard_bleu, hard_chrf, hard_rouge
 
 RUNS_12B = "computed/toy_outputs/12b"
 REFERENCE_12B = "ce_finetune"
@@ -23,18 +23,15 @@ METHODS_12B = [
 ]
 SIZES_12B = {"n10000": "10k", "n20000": "20k", "n0": "full"}
 SEEDS_12B = [0, 1, 2]
-METRICS_12B = ["chrf", "bleu", "rouge"]
+METRICS_12B = {"chrf": hard_chrf, "bleu": hard_bleu, "rouge": hard_rouge}
 
 
 def run_scores(run: str) -> dict[str, float]:
-    with open(os.path.join(run, "results.json")) as f:
-        test = json.load(f)["test"]
     with open(os.path.join(run, "outputs.jsonl")) as f:
         pairs = [json.loads(line) for line in f]
     return {
-        "chrf": test["chrf"],
-        "bleu": test["bleu"],
-        "rouge": statistics.mean(hard_rouge(p["mt"], p["ref"]) * 100 for p in pairs),
+        name: statistics.mean(metric(p["mt"], p["ref"]) * 100 for p in pairs)
+        for name, metric in METRICS_12B.items()
     }
 
 

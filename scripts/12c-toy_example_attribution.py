@@ -40,12 +40,16 @@ SOFT_METRICS = {
     "bleu": (soft_bleu, 4),
     "rouge": (soft_rouge, 1),
 }
-HARD_METRICS = {"chrf": hard_chrf, "bleu": hard_bleu, "rouge": hard_rouge}
 APPROXES = ["upper", "center", "lower"]
 BASELINE_LOSSES = {"zhukov": zhukov_loss, "wang": wang_loss, "casas": casas_loss}
+REWARDS = {
+    "chrf": hard_chrf,
+    "bleu": lambda hyp, ref: hard_bleu(list(hyp), list(ref), tokenize=False),
+    "rouge": lambda hyp, ref: hard_rouge(list(hyp), list(ref), tokenize=False),
+}
 REINFORCE_METHODS = {
-    f"reinforce_{name}_{samples}": (metric, samples)
-    for name, metric in HARD_METRICS.items()
+    f"reinforce_{name}_{samples}": (reward, samples)
+    for name, reward in REWARDS.items()
     for samples in [100, 1000]
 }
 BASELINE_METHODS = [*BASELINE_LOSSES, *REINFORCE_METHODS]
@@ -494,6 +498,7 @@ def primary_comparisons(
                 [1 / r[a] for r in ranks], [1 / r[b] for r in ranks], args
             )
             for a, b in PRIMARY[side]
+            if ranks
         }
         for side, ranks in [("source", source_ranks), ("output", output_ranks)]
     }

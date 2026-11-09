@@ -29,9 +29,14 @@ SOFT_METHODS = {
     for approx in ["upper", "center", "lower"]
 }
 BASELINE_LOSSES = {"zhukov": zhukov_loss, "casas": casas_loss, "wang": wang_loss}
+REWARDS = {
+    "chrf": hard_chrf,
+    "bleu": lambda hyp, ref: hard_bleu(list(hyp), list(ref), tokenize=False),
+    "rouge": lambda hyp, ref: hard_rouge(list(hyp), list(ref), tokenize=False),
+}
 REINFORCE_METHODS = {
-    f"reinforce_{name}_{samples}": (metric, samples)
-    for name, metric in HARD_METRICS.items()
+    f"reinforce_{name}_{samples}": (reward, samples)
+    for name, reward in REWARDS.items()
     for samples in [100, 1000]
 }
 METHODS = [*SOFT_METHODS, *BASELINE_LOSSES, *REINFORCE_METHODS]
@@ -166,13 +171,7 @@ if __name__ == "__main__":
     )
     parser.add_argument("--steps", type=int, default=500)
     parser.add_argument("--lr", type=float, default=0.1)
-    parser.add_argument(
-        "--workers",
-        type=int,
-        default=len(os.sched_getaffinity(0))
-        if hasattr(os, "sched_getaffinity")
-        else os.cpu_count(),
-    )
+    parser.add_argument("--workers", type=int, default=16)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--out-dir", default="computed/toy_outputs/12a")
     main(parser.parse_args())
