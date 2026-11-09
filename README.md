@@ -1,5 +1,15 @@
 # soft-metrics
 
+TODO documentation
+
+
+## Replicating the paper
+
+```bash
+pip install -e .
+python3 scripts/03-points_figure.py
+python3 scripts/04-points_toml.py
+```
 
 
 ## Contributing

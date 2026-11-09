@@ -2,6 +2,7 @@
 data/
 typst/
 computed/
+computed_legacy/
 *.log
 *.out
 

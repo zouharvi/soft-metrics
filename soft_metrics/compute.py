@@ -43,14 +43,14 @@ def soft_matches(
         matches = [
             soft_match_clip(
                 ngram_matches,
-                hyp_ngram_matches,
+                ref_ngram_matches,
                 approx,
                 min(ngram_matches.shape[-2:])
                 if hyp_lengths is None or ref_lengths is None
                 else torch.minimum(hyp_lengths, ref_lengths) - n + 1,
             )
-            for n, (ngram_matches, hyp_ngram_matches) in enumerate(
-                zip(ref_matrices, ngram_match_matrices(hyp, hyp, N)), start=1
+            for n, (ngram_matches, ref_ngram_matches) in enumerate(
+                zip(ref_matrices, ngram_match_matrices(ref, ref, N)), start=1
             )
         ]
     else:
@@ -73,17 +73,21 @@ def soft_match(
 
 def soft_match_positions(
     ngram_matches: torch.Tensor,
-    hyp_ngram_matches: torch.Tensor,
+    ref_ngram_matches: torch.Tensor,
     approx: APPROX,
 ) -> torch.Tensor:
-    c_h = hyp_ngram_matches.sum(dim=-1)  # mu_h
-    c_r = ngram_matches.sum(dim=-1)  # mu_r
+    diagonal = torch.eye(
+        ref_ngram_matches.shape[-1], dtype=torch.bool, device=ref_ngram_matches.device
+    )
+    ref_ngram_matches = ref_ngram_matches.masked_fill(diagonal, 1.0)
+    c_h = ngram_matches.sum(dim=-2)
+    c_r = ref_ngram_matches.sum(dim=-1)
 
     if approx == "upper":
         raw_match_tensor = torch.minimum(c_h, c_r)
     else:
-        var_h = (hyp_ngram_matches * (1.0 - hyp_ngram_matches)).sum(dim=-1)
-        var_r = (ngram_matches * (1.0 - ngram_matches)).sum(dim=-1)
+        var_h = (ngram_matches * (1.0 - ngram_matches)).sum(dim=-2)
+        var_r = (ref_ngram_matches * (1.0 - ref_ngram_matches)).sum(dim=-1)
 
         diff = c_h - c_r
         sqrt_term = torch.sqrt(diff**2 + var_h + var_r + 1e-8)
@@ -98,7 +102,7 @@ def soft_match_positions(
         else:
             raise ValueError(f"Unknown approx: {approx}")
 
-    return raw_match_tensor / torch.clamp(c_h, min=1e-8)
+    return raw_match_tensor / torch.clamp(c_r, min=1e-8)
 
 
 def soft_position_matches(
@@ -108,9 +112,15 @@ def soft_position_matches(
     approx: APPROX = "center",
 ) -> list[torch.Tensor]:
     return [
-        soft_match_positions(ngram_matches, hyp_ngram_matches, approx)
-        for ngram_matches, hyp_ngram_matches in zip(
-            ngram_match_matrices(hyp, ref, N), ngram_match_matrices(hyp, hyp, N)
+        (
+            ngram_matches
+            / ngram_matches.sum(dim=-2, keepdim=True).clamp(min=1e-8)
+            * soft_match_positions(ngram_matches, ref_ngram_matches, approx)[
+                ..., None, :
+            ]
+        ).sum(dim=-1)
+        for ngram_matches, ref_ngram_matches in zip(
+            ngram_match_matrices(hyp, ref, N), ngram_match_matrices(ref, ref, N)
         )
     ]
 
@@ -127,11 +137,11 @@ def soft_char_matches(positions: list[torch.Tensor], length: int) -> torch.Tenso
 
 def soft_match_clip(
     ngram_matches: torch.Tensor,
-    hyp_ngram_matches: torch.Tensor,
+    ref_ngram_matches: torch.Tensor,
     approx: APPROX,
     max_possible: int | torch.Tensor,
 ) -> torch.Tensor:
-    raw_match = soft_match_positions(ngram_matches, hyp_ngram_matches, approx).sum(
+    raw_match = soft_match_positions(ngram_matches, ref_ngram_matches, approx).sum(
         dim=-1
     )
 
@@ -501,12 +511,13 @@ def soft_bleu(
         prec = matches[n - 1] / total_ngrams
 
         if n == 1:
-            log_precisions_sum += torch.log(prec + 1e-8)
+            log_precisions_sum += torch.log(prec + 1e-12)
         else:
-            if prec.item() <= 1e-8:
+            if prec.item() == 0.0:
                 smooth_value *= 0.5
-            smoothed_prec = smooth_value / total_ngrams
-            log_precisions_sum += torch.log(torch.clamp(prec, min=smoothed_prec))
+                smoothed_prec = smooth_value / total_ngrams
+                prec = torch.clamp(prec, min=smoothed_prec)
+            log_precisions_sum += torch.log(prec + 1e-12)
 
     effective_n = min(N, len_h, len_r)
     if effective_n == 0:

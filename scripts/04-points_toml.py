@@ -16,14 +16,14 @@ from soft_metrics.compute import (
     soft_chrf,
     soft_rouge,
 )
-from soft_metrics.compute_baselines import (
+from soft_metrics.compute_others import (
     casas_bleu,
     wang_bleu,
     zhukov_bleu,
 )
 from soft_metrics.utils import get_data_default, mean_and_ci, str_to_tensor
 
-data = random.Random(0).sample(get_data_default(), k=10)
+data = random.Random(0).sample(get_data_default(), k=100)
 random.seed(0)
 
 conditions = [

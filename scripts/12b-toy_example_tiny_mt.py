@@ -4,6 +4,7 @@ import html
 import io
 import json
 import math
+import multiprocessing
 import os
 import random
 import re
@@ -23,13 +24,15 @@ from tokenizers import (
     trainers,
 )
 
-from soft_metrics.compute import soft_chrf
-from soft_metrics.compute_baselines import (
-    casas_loss,
-    soft_dtw_loss,
-    wang_loss,
-    zhukov_loss,
+from soft_metrics.compute import (
+    hard_bleu,
+    hard_chrf,
+    hard_rouge,
+    soft_chrf,
+    soft_matches,
+    soft_rouge,
 )
+from soft_metrics.compute_others import casas_loss, wang_loss, zhukov_loss
 from soft_metrics.subword_to_char_seqs import (
     path_char_probs,
     path_positions,
@@ -48,12 +51,30 @@ TEST_SETS = [
 SPECIALS = ["<pad>", "<s>", "</s>", "<unk>"]
 PAD, BOS, EOS, UNK = 0, 1, 2, 3
 BLOCKED = [PAD, BOS, UNK]
+REINFORCE_REWARDS = {
+    "reinforce_chrf": hard_chrf,
+    "reinforce_bleu": hard_bleu,
+    "reinforce_rouge": hard_rouge,
+}
+
+
+def soft_bleu_loss(hyp: torch.Tensor, ref: torch.Tensor) -> torch.Tensor:
+    matches = soft_matches(hyp, ref, 4, clipped=True)[: min(4, len(hyp), len(ref))]
+    precisions = [(m + 1) / (len(hyp) - n + 2) for n, m in enumerate(matches, start=1)]
+    return -torch.stack(precisions).add(1e-8).log().mean().exp()
+
+
 BASELINE_LOSSES = {
     "zhukov": lambda hyp, ref: zhukov_loss(hyp, ref, smooth=True),
     "casas": casas_loss,
     "wang": wang_loss,
-    "soft_dtw": soft_dtw_loss,
+    "soft_bleu": soft_bleu_loss,
+    "soft_rouge": lambda hyp, ref: -soft_rouge(hyp, ref),
 }
+
+
+def reward(task: tuple[str, str, str]) -> float:
+    return REINFORCE_REWARDS[task[0]](task[1], task[2])
 
 
 def read_segments(text: str) -> list[str]:
@@ -114,9 +135,7 @@ def train_tokenizer(texts: list[str], vocab_size: int) -> Tokenizer:
     return tokenizer
 
 
-def character_tables(
-    tokenizer: Tokenizer, device: str
-) -> tuple[dict, int, set[int]]:
+def character_tables(tokenizer: Tokenizer, device: str) -> tuple[dict, int, set[int]]:
     strings = [
         "" if i < len(SPECIALS) else (tokenizer.id_to_token(i) or "").replace("▁", " ")
         for i in range(tokenizer.get_vocab_size())
@@ -212,6 +231,7 @@ def collate(batch: list, device: str) -> dict:
         ),
         "chars": torch.tensor([c for x in batch for c in x["chars"]], device=device),
         "lengths": [len(x["chars"]) for x in batch],
+        "refs": [x["de"] for x in batch],
     }
 
 
@@ -299,7 +319,7 @@ def mask_blocked(logits: torch.Tensor) -> torch.Tensor:
     return logits.masked_fill(blocked, -math.inf)
 
 
-def soft_loss(logits: torch.Tensor, batch: dict, tables: dict, num_chars: int, args):
+def soft_loss(logits: torch.Tensor, batch: dict, tables: dict, num_chars: int):
     probs = mask_blocked(logits.float()).softmax(-1).reshape(-1, logits.shape[-1])
     hyp = path_char_probs(probs, batch["positions"], batch["prefixes"], tables, 1e-9)
     ref = torch.nn.functional.one_hot(batch["chars"], num_chars).float()
@@ -311,11 +331,48 @@ def soft_loss(logits: torch.Tensor, batch: dict, tables: dict, num_chars: int, a
         torch.nn.utils.rnn.pad_sequence(
             list(ref.split(batch["lengths"])), batch_first=True
         ),
-        approx=args.approx,
         hyp_lengths=lengths,
         ref_lengths=lengths,
     )
     return 1 - scores.mean()
+
+
+def reinforce_loss(
+    logits: torch.Tensor, batch: dict, tokenizer: Tokenizer, pool, args
+) -> torch.Tensor:
+    probs = mask_blocked(logits.float()).softmax(-1)
+    sentences, width, vocab = probs.shape
+    samples = args.reinforce_samples
+    sampled = (
+        torch.multinomial(probs.detach().reshape(-1, vocab), samples, replacement=True)
+        .reshape(sentences, width, samples)
+        .permute(0, 2, 1)
+    )
+    eos = sampled == EOS
+    kept = (batch["tgt_out"][:, None] != PAD) & (eos.cumsum(2) - eos.int() == 0)
+    log_probs = (
+        probs[:, None]
+        .expand(-1, samples, -1, -1)
+        .gather(3, sampled[..., None])[..., 0]
+        .log()
+        * kept
+    ).sum(2)
+    hyps = tokenizer.decode_batch(
+        [
+            [t for t, keep in zip(tokens, mask) if keep and t != EOS]
+            for tokens, mask in zip(
+                sampled.reshape(-1, width).tolist(), kept.reshape(-1, width).tolist()
+            )
+        ]
+    )
+    tasks = [
+        (args.loss, hyp, batch["refs"][i // samples]) for i, hyp in enumerate(hyps)
+    ]
+    rewards = torch.tensor(
+        pool.map(reward, tasks, chunksize=len(tasks) // (4 * args.reward_workers) + 1),
+        device=probs.device,
+    ).reshape(sentences, samples)
+    return -((rewards - rewards.mean(1, keepdim=True)) * log_probs).mean()
 
 
 def mixed_loss(ce: torch.Tensor, soft: torch.Tensor, step: int, args) -> torch.Tensor:
@@ -410,8 +467,12 @@ def clock() -> float:
 
 def main(args: argparse.Namespace):
     os.chdir(os.path.dirname(os.path.abspath(__file__)) + "/..")
-    out_dir = args.out_dir or f"computed/toy_outputs/12b/{args.loss}_seed{args.seed}"
-    os.makedirs(out_dir, exist_ok=True)
+    os.makedirs(args.out_dir, exist_ok=True)
+    pool = (
+        multiprocessing.get_context("fork").Pool(args.reward_workers)
+        if args.loss in REINFORCE_REWARDS
+        else None
+    )
     random.seed(args.seed)
     torch.manual_seed(args.seed)
 
@@ -452,70 +513,59 @@ def main(args: argparse.Namespace):
             batches = make_batches(train, args.max_tokens, rng)
         batch = collate(batches.pop(), args.device)
         start_t = clock()
-        with torch.set_grad_enabled(args.decode == "teacher" or args.with_ce):
-            logits = model(batch["src"], batch["tgt_in"])
-            ce = torch.nn.functional.cross_entropy(
-                logits.reshape(-1, logits.shape[-1]),
-                batch["tgt_out"].reshape(-1),
-                ignore_index=PAD,
-                label_smoothing=args.label_smoothing,
-            )
+        logits = model(batch["src"], batch["tgt_in"])
+        ce = torch.nn.functional.cross_entropy(
+            logits.reshape(-1, logits.shape[-1]),
+            batch["tgt_out"].reshape(-1),
+            ignore_index=PAD,
+            label_smoothing=args.label_smoothing,
+        )
         interval["ce"].append(ce.item())
-        if args.decode != "teacher" and not args.with_ce:
-            start_t = clock()
         grad_norms = None
         logging_time = 0.0
         if args.loss == "ce":
             loss = ce
-        elif args.loss in BASELINE_LOSSES:
-            soft_start = clock()
-            probs = (
-                mask_blocked(logits.float()).softmax(-1)
-                if args.decode == "teacher"
-                else soft_decode(model, batch, mask_pattern(step, args), rng, args)
-            )
-            soft = baseline_loss(probs, batch, args)
-            loss = mixed_loss(ce, soft, step, args) if args.with_ce else soft
-            soft_times.append(clock() - soft_start)
-            interval["soft"].append(soft.item())
         else:
             soft_start = clock()
-            soft = soft_loss(logits, batch, tables, num_chars, args)
+            if args.loss in BASELINE_LOSSES:
+                probs = (
+                    mask_blocked(logits.float()).softmax(-1)
+                    if args.decode == "teacher"
+                    else soft_decode(model, batch, mask_pattern(step, args), rng, args)
+                )
+                soft = baseline_loss(probs, batch, args)
+            elif args.loss in REINFORCE_REWARDS:
+                soft = reinforce_loss(logits, batch, tokenizer, pool, args)
+            else:
+                soft = soft_loss(logits, batch, tables, num_chars)
             soft_times.append(clock() - soft_start)
             interval["soft"].append(soft.item())
-            if args.loss == "soft":
-                eos = batch["tgt_out"] == EOS
-                loss = soft + torch.nn.functional.cross_entropy(
-                    logits[eos], batch["tgt_out"][eos]
-                )
-            else:
-                loss = mixed_loss(ce, soft, step, args)
-                if step % args.eval_every == 0:
-                    logging_start = clock()
-                    params = [p for p in model.parameters() if p.requires_grad]
-                    grad_norms = {
-                        name: torch.linalg.vector_norm(
-                            torch.stack(
-                                [
-                                    torch.linalg.vector_norm(g)
-                                    for g in torch.autograd.grad(
-                                        term,
-                                        params,
-                                        retain_graph=True,
-                                        allow_unused=True,
-                                    )
-                                    if g is not None
-                                ]
-                            )
-                        ).item()
-                        for name, term in [("ce", ce), ("soft", soft)]
-                    }
-                    logging_time = clock() - logging_start
+            loss = mixed_loss(ce, soft, step, args)
+            if args.loss == "mix" and step % args.eval_every == 0:
+                logging_start = clock()
+                params = [p for p in model.parameters() if p.requires_grad]
+                grad_norms = {
+                    name: torch.linalg.vector_norm(
+                        torch.stack(
+                            [
+                                torch.linalg.vector_norm(g)
+                                for g in torch.autograd.grad(
+                                    term,
+                                    params,
+                                    retain_graph=True,
+                                    allow_unused=True,
+                                )
+                                if g is not None
+                            ]
+                        )
+                    ).item()
+                    for name, term in [("ce", ce), ("soft", soft)]
+                }
+                logging_time = clock() - logging_start
         optimizer.zero_grad()
-        if loss.requires_grad:
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), args.clip)
-            optimizer.step()
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), args.clip)
+        optimizer.step()
         scheduler.step()
         step_times.append(clock() - start_t - logging_time)
 
@@ -539,19 +589,15 @@ def main(args: argparse.Namespace):
                 }
             )
             interval = {"ce": [], "soft": []}
-            if args.select != "last":
-                if dev_scores[args.select] > best_score:
-                    best_score, best_step, since_best = dev_scores[args.select], step, 0
-                    best_state = copy.deepcopy(model.state_dict())
-                else:
-                    since_best += 1
-                if since_best >= args.patience and step >= args.min_steps:
-                    break
+            if dev_scores["bleu"] > best_score:
+                best_score, best_step, since_best = dev_scores["bleu"], step, 0
+                best_state = copy.deepcopy(model.state_dict())
+            else:
+                since_best += 1
+            if since_best >= args.patience and step >= args.min_steps:
+                break
 
-    if best_state is not None:
-        model.load_state_dict(best_state)
-    else:
-        best_step = args.steps
+    model.load_state_dict(best_state)
     if args.save_model:
         torch.save(model.state_dict(), args.save_model)
     hyps = translate(model, test, tokenizer, args)
@@ -572,9 +618,9 @@ def main(args: argparse.Namespace):
             "total_training": sum(step_times),
         },
     }
-    with open(os.path.join(out_dir, "results.json"), "w") as f:
+    with open(os.path.join(args.out_dir, "results.json"), "w") as f:
         json.dump(results, f, indent=2, ensure_ascii=False)
-    with open(os.path.join(out_dir, "outputs.jsonl"), "w") as f:
+    with open(os.path.join(args.out_dir, "outputs.jsonl"), "w") as f:
         for x, h in zip(test, hyps):
             f.write(
                 json.dumps(
@@ -587,7 +633,9 @@ def main(args: argparse.Namespace):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument(
-        "--loss", choices=["ce", "soft", "mix", *BASELINE_LOSSES], default="mix"
+        "--loss",
+        choices=["ce", "mix", *BASELINE_LOSSES, *REINFORCE_REWARDS],
+        default="mix",
     )
     parser.add_argument(
         "--decode", choices=["teacher", "soft", "gumbel"], default="teacher"
@@ -596,11 +644,11 @@ if __name__ == "__main__":
     parser.add_argument("--gumbel-tau", type=float, default=1.0)
     parser.add_argument("--init-from", default=None)
     parser.add_argument("--save-model", default=None)
-    parser.add_argument("--with-ce", action="store_true")
     parser.add_argument("--lam", type=float, default=3.0)
     parser.add_argument("--lam-warmup", type=float, default=0.1)
+    parser.add_argument("--reinforce-samples", type=int, default=10)
     parser.add_argument(
-        "--approx", choices=["upper", "center", "lower"], default="center"
+        "--reward-workers", type=int, default=len(os.sched_getaffinity(0))
     )
     parser.add_argument("--train-size", type=int, default=0)
     parser.add_argument("--dev-size", type=int, default=1000)
@@ -619,12 +667,11 @@ if __name__ == "__main__":
     parser.add_argument("--clip", type=float, default=1.0)
     parser.add_argument("--steps", type=int, default=60_000)
     parser.add_argument("--eval-every", type=int, default=1000)
-    parser.add_argument("--select", choices=["last", "bleu", "chrf"], default="bleu")
     parser.add_argument("--patience", type=int, default=5)
     parser.add_argument("--min-steps", type=int, default=15_000)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument(
         "--device", default="cuda" if torch.cuda.is_available() else "cpu"
     )
-    parser.add_argument("--out-dir", default=None)
+    parser.add_argument("--out-dir", required=True)
     main(parser.parse_args())
