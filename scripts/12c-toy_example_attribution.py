@@ -242,10 +242,10 @@ def aggregate(
     }
 
 
-def output_probs(logits: torch.Tensor, tokenizer, args) -> torch.Tensor:
+def output_probs(logits: torch.Tensor, tokenizer) -> torch.Tensor:
     empty = torch.zeros(logits.shape[-1], dtype=torch.bool, device=logits.device)
     empty[[i for i in empty_ids(tokenizer) if i < logits.shape[-1]]] = True
-    return (logits / args.temperature).masked_fill(empty, -math.inf).softmax(-1)
+    return logits.masked_fill(empty, -math.inf).softmax(-1)
 
 
 def soft_setup(tokenizer, full_probs, decoded_ids, ref, args) -> dict:
@@ -331,7 +331,7 @@ def soft_attribution(
     embeds, out = forward(model, prompt_ids + decoded_ids)
     start = len(prompt_ids) - 1
     logits = out.logits[0, start : start + len(decoded_ids)].float()
-    full_probs = output_probs(logits, tokenizer, args)
+    full_probs = output_probs(logits, tokenizer)
     setup = soft_setup(tokenizer, full_probs.detach(), decoded_ids, ref, args)
     probs = top_k_probs(full_probs, setup)
     times["forward"] = clock() - start_t
@@ -560,7 +560,6 @@ if __name__ == "__main__":
     parser.add_argument("--items", type=int, default=200)
     parser.add_argument("--model", default="google/gemma-3-1b-it")
     parser.add_argument("--top-k", type=int, default=50)
-    parser.add_argument("--temperature", type=float, default=1.0)
     parser.add_argument("--log-eps", type=float, default=1e-3)
     parser.add_argument("--bootstrap", type=int, default=10_000)
     parser.add_argument("--pos", nargs="+", default=["NOUN", "VERB"])

@@ -22,21 +22,20 @@ from soft_metrics.compute_others import casas_loss, wang_loss, zhukov_loss
 from soft_metrics.utils import Item, get_data_default, mean_and_ci, str_to_tensor
 
 SOFT_METRICS = {"chrf": soft_chrf, "bleu": soft_bleu, "rouge": soft_rouge}
-HARD_METRICS = {"chrf": hard_chrf, "bleu": hard_bleu, "rouge": hard_rouge}
 SOFT_METHODS = {
     f"soft_{name}_{approx}": (metric, approx)
     for name, metric in SOFT_METRICS.items()
     for approx in ["upper", "center", "lower"]
 }
 BASELINE_LOSSES = {"zhukov": zhukov_loss, "casas": casas_loss, "wang": wang_loss}
-REWARDS = {
+HARD_METRICS = {
     "chrf": hard_chrf,
     "bleu": lambda hyp, ref: hard_bleu(list(hyp), list(ref), tokenize=False),
     "rouge": lambda hyp, ref: hard_rouge(list(hyp), list(ref), tokenize=False),
 }
 REINFORCE_METHODS = {
     f"reinforce_{name}_{samples}": (reward, samples)
-    for name, reward in REWARDS.items()
+    for name, reward in HARD_METRICS.items()
     for samples in [100, 1000]
 }
 METHODS = [*SOFT_METHODS, *BASELINE_LOSSES, *REINFORCE_METHODS]
@@ -118,6 +117,17 @@ def run_and_save(
     return output
 
 
+def check_settings(args: argparse.Namespace):
+    settings = {k: v for k, v in vars(args).items() if k not in ["workers", "out_dir"]}
+    path = os.path.join(args.out_dir, "settings.json")
+    if os.path.exists(path):
+        with open(path) as f:
+            if json.load(f) != settings:
+                raise ValueError(f"Settings differ from the runs in {args.out_dir}")
+    with open(path, "w") as f:
+        json.dump(settings, f)
+
+
 def summarize(outputs: list[dict], methods: list[str]) -> dict:
     return {
         method: {
@@ -136,6 +146,7 @@ def summarize(outputs: list[dict], methods: list[str]) -> dict:
 def main(args: argparse.Namespace):
     os.chdir(os.path.dirname(os.path.abspath(__file__)) + "/..")
     os.makedirs(os.path.join(args.out_dir, "items"), exist_ok=True)
+    check_settings(args)
     data = random.Random(args.seed).sample(get_data_default(cleaned=True), k=args.items)
     with multiprocessing.Pool(
         args.workers, initializer=torch.set_num_threads, initargs=(1,)

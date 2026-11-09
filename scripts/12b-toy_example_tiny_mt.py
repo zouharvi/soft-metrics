@@ -504,7 +504,6 @@ def main(args: argparse.Namespace):
         if args.loss in REINFORCE_REWARDS
         else None
     )
-    random.seed(args.seed)
     torch.manual_seed(args.seed)
 
     data = get_iwslt14()
@@ -751,4 +750,7 @@ if __name__ == "__main__":
         "--device", default="cuda" if torch.cuda.is_available() else "cpu"
     )
     parser.add_argument("--out-dir", required=True)
-    main(parser.parse_args())
+    args = parser.parse_args()
+    if args.decode != "teacher" and args.loss not in BASELINE_LOSSES:
+        parser.error("--decode only applies to the Zhukov, Casas and Wang losses")
+    main(args)

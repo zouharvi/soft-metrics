@@ -21,7 +21,6 @@ toy = [
     "matplotlib",
     "pyright",
     "requests",
-    "sacrebleu",
     "scipy",
     "simalign",
     "spacy",

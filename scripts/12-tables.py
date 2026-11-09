@@ -35,7 +35,16 @@ def run_scores(run: str) -> dict[str, float]:
     }
 
 
-def table_12a(args: argparse.Namespace) -> dict:
+def any_missing(paths: list[str]) -> bool:
+    missing = [p for p in paths if not os.path.exists(p)]
+    if missing:
+        print("Missing:\n" + "\n".join(missing), file=sys.stderr)
+    return bool(missing)
+
+
+def table_12a(args: argparse.Namespace) -> dict | None:
+    if any_missing([args.results_12a]):
+        return None
     with open(args.results_12a) as f:
         methods = json.load(f)["methods"]
     return {
@@ -45,16 +54,15 @@ def table_12a(args: argparse.Namespace) -> dict:
     }
 
 
-def table_12b() -> dict:
+def table_12b() -> dict | None:
     expected = [
         os.path.join(RUNS_12B, method, size, f"seed{seed}")
         for method in [REFERENCE_12B, *METHODS_12B]
         for size in SIZES_12B
         for seed in SEEDS_12B
     ]
-    missing = [r for r in expected if not os.path.exists(f"{r}/results.json")]
-    if missing:
-        sys.exit("Missing 12b runs:\n" + "\n".join(missing))
+    if any_missing([f"{r}/results.json" for r in expected]):
+        return None
     scores = {run: run_scores(run) for run in expected}
 
     def per_seed(method: str, size: str) -> list[dict[str, float]]:
@@ -93,7 +101,9 @@ def table_12b() -> dict:
     return table
 
 
-def table_12c(args: argparse.Namespace) -> dict:
+def table_12c(args: argparse.Namespace) -> dict | None:
+    if any_missing([args.results_12c]):
+        return None
     with open(args.results_12c) as f:
         summary = json.load(f)
     return {
@@ -110,8 +120,10 @@ def main(args: argparse.Namespace):
         "12c": lambda: table_12c(args),
     }
     for name in args.tables:
-        with open(f"computed/data_{name}.toml", "w") as f:
-            toml.dump(builders[name](), f)
+        table = builders[name]()
+        if table is not None:
+            with open(f"computed/data_{name}.toml", "w") as f:
+                toml.dump(table, f)
 
 
 if __name__ == "__main__":

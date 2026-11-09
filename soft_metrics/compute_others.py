@@ -66,7 +66,7 @@ def zhukov_loss(
         (overlap + 1) / (hyp.shape[0] - n + 2)
         if smooth
         else overlap / (hyp.shape[0] - n + 1)
-        for n, overlap in enumerate(expected_overlaps(hyp, ref, N), start=1)
+        for n, overlap in enumerate(zhukov_overlaps(hyp, ref, N), start=1)
     ]
     return -torch.stack(precisions).add(1e-8).log().mean().exp()
 
