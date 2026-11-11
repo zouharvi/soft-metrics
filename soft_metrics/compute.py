@@ -421,8 +421,8 @@ def hard_rouge_expected(
 
 
 def hard_rouge(
-    hyp: str,
-    ref: str,
+    hyp: str | list[str],
+    ref: str | list[str],
     n: int = 1,
     clipped: bool = True,
     tokenize: bool = True,
@@ -444,8 +444,8 @@ def soft_rouge(
 
 
 def hard_bleu(
-    hyp: str,
-    ref: str,
+    hyp: str | list[str],
+    ref: str | list[str],
     N: int = 4,
     clipped: bool = True,
     tokenize: bool = True,

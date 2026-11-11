@@ -10,7 +10,7 @@ import random
 import re
 import statistics
 import tarfile
-import time
+from typing import cast
 
 import requests
 import torch
@@ -25,6 +25,7 @@ from tokenizers import (
 )
 
 from soft_metrics.compute import (
+    APPROX,
     hard_bleu,
     hard_chrf,
     hard_rouge,
@@ -37,7 +38,7 @@ from soft_metrics.subword_to_char_seqs import (
     path_positions,
     path_tables,
 )
-from soft_metrics.utils import mean_and_ci
+from soft_metrics.utils import clock, mean_and_ci
 
 URL = "http://dl.fbaipublicfiles.com/fairseq/data/iwslt14/de-en.tgz"
 TEST_SETS = [
@@ -65,11 +66,13 @@ def token_tensors(
     return probs * mask[..., None], ref * mask[..., None], mask.sum(1)
 
 
-def soft_bleu_loss(probs: torch.Tensor, batch: dict) -> torch.Tensor:
+def soft_bleu_loss(probs: torch.Tensor, batch: dict, approx: APPROX) -> torch.Tensor:
     hyp, ref, lengths = token_tensors(probs, batch)
     orders = torch.arange(1, 5, device=hyp.device)
     matches = torch.stack(
-        soft_matches(hyp, ref, 4, True, hyp_lengths=lengths, ref_lengths=lengths),
+        soft_matches(
+            hyp, ref, 4, True, approx, hyp_lengths=lengths, ref_lengths=lengths
+        ),
         dim=1,
     )
     denominators = (lengths[:, None] - orders + 2).clamp(min=1)
@@ -78,15 +81,17 @@ def soft_bleu_loss(probs: torch.Tensor, batch: dict) -> torch.Tensor:
     return -(log_precisions.sum(1) / valid.sum(1)).exp().mean()
 
 
-def soft_rouge_loss(probs: torch.Tensor, batch: dict) -> torch.Tensor:
+def soft_rouge_loss(probs: torch.Tensor, batch: dict, approx: APPROX) -> torch.Tensor:
     hyp, ref, lengths = token_tensors(probs, batch)
-    matches = soft_matches(hyp, ref, 1, True, hyp_lengths=lengths, ref_lengths=lengths)
+    matches = soft_matches(
+        hyp, ref, 1, True, approx, hyp_lengths=lengths, ref_lengths=lengths
+    )
     return -(matches[0] / lengths).mean()
 
 
 BATCHED_LOSSES = {"soft_bleu": soft_bleu_loss, "soft_rouge": soft_rouge_loss}
 BASELINE_LOSSES = {
-    "zhukov": lambda hyp, ref: zhukov_loss(hyp, ref, smooth=True),
+    "zhukov": lambda hyp, ref, **kwargs: zhukov_loss(hyp, ref, smooth=True, **kwargs),
     "casas": casas_loss,
     "wang": wang_loss,
 }
@@ -95,14 +100,14 @@ BASELINE_LOSSES = {
 def reward(task: tuple[str, list[int] | str, list[int] | str]) -> float:
     loss, hyp, ref = task
     if loss == "reinforce_chrf":
-        return hard_chrf(hyp, ref)
+        return hard_chrf(cast(str, hyp), cast(str, ref))
     return REINFORCE_REWARDS[loss](hyp, ref, tokenize=False)
 
 
 def read_segments(text: str) -> list[str]:
     return [
         html.unescape(s.strip())
-        for s in re.findall(r"<seg[^>]*>(.*?)</seg>", text, flags=re.S)
+        for s in re.findall(r"<seg[^>]*>(.*?)</seg>", text, flags=re.DOTALL)
     ]
 
 
@@ -345,7 +350,9 @@ def mask_blocked(logits: torch.Tensor) -> torch.Tensor:
     return logits.masked_fill(blocked, -math.inf)
 
 
-def soft_loss(logits: torch.Tensor, batch: dict, tables: dict, num_chars: int):
+def soft_loss(
+    logits: torch.Tensor, batch: dict, tables: dict, num_chars: int, approx: APPROX
+):
     probs = mask_blocked(logits.float()).softmax(-1).reshape(-1, logits.shape[-1])
     hyp = path_char_probs(probs, batch["positions"], batch["prefixes"], tables, 1e-9)
     ref = torch.nn.functional.one_hot(batch["chars"], num_chars).float()
@@ -357,6 +364,7 @@ def soft_loss(logits: torch.Tensor, batch: dict, tables: dict, num_chars: int):
         torch.nn.utils.rnn.pad_sequence(
             list(ref.split(batch["lengths"])), batch_first=True
         ),
+        approx=approx,
         hyp_lengths=lengths,
         ref_lengths=lengths,
     )
@@ -369,20 +377,14 @@ def reinforce_loss(
     probs = mask_blocked(logits.float()).softmax(-1)
     sentences, width, vocab = probs.shape
     samples = args.reinforce_samples
-    sampled = (
-        torch.multinomial(probs.detach().reshape(-1, vocab), samples, replacement=True)
-        .reshape(sentences, width, samples)
-        .permute(0, 2, 1)
-    )
+    sampled = torch.multinomial(
+        probs.detach().reshape(-1, vocab), samples, replacement=True
+    ).reshape(sentences, width, samples)
+    token_probs = probs.gather(2, sampled).permute(0, 2, 1)
+    sampled = sampled.permute(0, 2, 1)
     eos = sampled == EOS
     kept = (batch["tgt_out"][:, None] != PAD) & (eos.cumsum(2) - eos.int() == 0)
-    log_probs = (
-        probs[:, None]
-        .expand(-1, samples, -1, -1)
-        .gather(3, sampled[..., None])[..., 0]
-        .log()
-        * kept
-    ).sum(2)
+    log_probs = (token_probs.log() * kept).sum(2)
     hyps = [
         [t for t, keep in zip(tokens, mask) if keep]
         for tokens, mask in zip(
@@ -407,7 +409,10 @@ def mixed_loss(ce: torch.Tensor, soft: torch.Tensor, step: int, args) -> torch.T
 
 
 def mask_pattern(step: int, args) -> tuple[int, int]:
-    patterns = [tuple(map(int, p.split(":"))) for p in args.mask_schedule.split(",")]
+    patterns = [
+        (int(unmasked), int(masked))
+        for unmasked, masked in (p.split(":") for p in args.mask_schedule.split(","))
+    ]
     return patterns[min((step - 1) * len(patterns) // args.steps, len(patterns) - 1)]
 
 
@@ -447,6 +452,11 @@ def soft_decode(
 
 
 def baseline_loss(probs: torch.Tensor, batch: dict, args) -> torch.Tensor:
+    if args.batch_baselines:
+        hyp, ref, lengths = token_tensors(probs, batch)
+        return BASELINE_LOSSES[args.loss](
+            hyp, ref, batched=True, lengths=lengths
+        ).mean()
     return torch.stack(
         [
             BASELINE_LOSSES[args.loss](
@@ -490,10 +500,15 @@ def save_checkpoint(path: str, checkpoint: dict):
     os.replace(f"{path}.tmp", path)
 
 
-def clock() -> float:
-    if torch.cuda.is_available():
-        torch.cuda.synchronize()
-    return time.perf_counter()
+def test_scores(hyps: list[str], refs: list[str]) -> dict[str, float]:
+    return {
+        name: statistics.mean(metric(h, r) * 100 for h, r in zip(hyps, refs))
+        for name, metric in [
+            ("chrf", hard_chrf),
+            ("bleu", hard_bleu),
+            ("rouge", hard_rouge),
+        ]
+    }
 
 
 def main(args: argparse.Namespace):
@@ -535,7 +550,7 @@ def main(args: argparse.Namespace):
 
     rng = random.Random(args.seed)
     batches = []
-    curve, step_times, soft_times = [], [], []
+    curve, step_times = [], []
     interval = {"ce": [], "soft": []}
     best_score, best_state, best_step, since_best = -1.0, None, 0, 0
     first_step = 1
@@ -552,7 +567,6 @@ def main(args: argparse.Namespace):
             torch.cuda.set_rng_state_all(checkpoint["cuda_rng"])
         batches = [[train[i] for i in b] for b in checkpoint["batches"]]
         curve, step_times = checkpoint["curve"], checkpoint["step_times"]
-        soft_times = checkpoint["soft_times"]
         best_score, best_state = checkpoint["best_score"], checkpoint["best_state"]
         best_step, since_best = checkpoint["best_step"], checkpoint["since_best"]
         first_step = checkpoint["step"] + 1
@@ -569,12 +583,9 @@ def main(args: argparse.Namespace):
             label_smoothing=args.label_smoothing,
         )
         interval["ce"].append(ce.item())
-        grad_norms = None
-        logging_time = 0.0
         if args.loss == "ce":
             loss = ce
         else:
-            soft_start = clock()
             if args.loss in BASELINE_LOSSES:
                 probs = (
                     mask_blocked(logits.float()).softmax(-1)
@@ -584,41 +595,19 @@ def main(args: argparse.Namespace):
                 soft = baseline_loss(probs, batch, args)
             elif args.loss in BATCHED_LOSSES:
                 probs = mask_blocked(logits.float()).softmax(-1)
-                soft = BATCHED_LOSSES[args.loss](probs, batch)
+                soft = BATCHED_LOSSES[args.loss](probs, batch, args.approx)
             elif args.loss in REINFORCE_REWARDS:
                 soft = reinforce_loss(logits, batch, tokenizer, pool, args)
             else:
-                soft = soft_loss(logits, batch, tables, num_chars)
-            soft_times.append(clock() - soft_start)
+                soft = soft_loss(logits, batch, tables, num_chars, args.approx)
             interval["soft"].append(soft.item())
             loss = mixed_loss(ce, soft, step, args)
-            if args.loss == "mix" and step % args.eval_every == 0:
-                logging_start = clock()
-                params = [p for p in model.parameters() if p.requires_grad]
-                grad_norms = {
-                    name: torch.linalg.vector_norm(
-                        torch.stack(
-                            [
-                                torch.linalg.vector_norm(g)
-                                for g in torch.autograd.grad(
-                                    term,
-                                    params,
-                                    retain_graph=True,
-                                    allow_unused=True,
-                                )
-                                if g is not None
-                            ]
-                        )
-                    ).item()
-                    for name, term in [("ce", ce), ("soft", soft)]
-                }
-                logging_time = clock() - logging_start
         optimizer.zero_grad()
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), args.clip)
         optimizer.step()
         scheduler.step()
-        step_times.append(clock() - start_t - logging_time)
+        step_times.append(clock() - start_t)
 
         if step % args.eval_every == 0 or step == args.steps:
             hyps = translate(model, dev, tokenizer, args)
@@ -632,7 +621,6 @@ def main(args: argparse.Namespace):
                     "train_soft": mean_and_ci(interval["soft"])[0]
                     if interval["soft"]
                     else None,
-                    "grad_norms": grad_norms,
                     "dev_bleu": dev_bleu,
                 }
             )
@@ -659,7 +647,6 @@ def main(args: argparse.Namespace):
                     "batches": [[example_ids[id(x)] for x in b] for b in batches],
                     "curve": curve,
                     "step_times": step_times,
-                    "soft_times": soft_times,
                     "best_score": best_score,
                     "best_state": best_state,
                     "best_step": best_step,
@@ -667,6 +654,7 @@ def main(args: argparse.Namespace):
                 },
             )
 
+    assert best_state is not None
     model.load_state_dict(best_state)
     if args.save_model:
         torch.save(model.state_dict(), args.save_model)
@@ -678,30 +666,20 @@ def main(args: argparse.Namespace):
         "curve": curve,
         "best_step": best_step,
         "last_step": curve[-1]["step"] if curve else 0,
-        "test": {
-            name: statistics.mean(metric(h, r) * 100 for h, r in zip(hyps, refs))
-            for name, metric in [
-                ("chrf", hard_chrf),
-                ("bleu", hard_bleu),
-                ("rouge", hard_rouge),
-            ]
-        },
+        "test": test_scores(hyps, refs),
         "times": {
             "step": mean_and_ci(step_times),
-            "soft_loss_forward": mean_and_ci(soft_times) if soft_times else None,
             "total_training": sum(step_times),
         },
     }
     with open(os.path.join(args.out_dir, "results.json"), "w") as f:
         json.dump(results, f, indent=2, ensure_ascii=False)
     with open(os.path.join(args.out_dir, "outputs.jsonl"), "w") as f:
-        for x, h in zip(test, hyps):
-            f.write(
-                json.dumps(
-                    {"src": x["en"], "mt": h, "ref": x["de"]}, ensure_ascii=False
-                )
-                + "\n"
-            )
+        f.writelines(
+            json.dumps({"src": x["en"], "mt": h, "ref": x["de"]}, ensure_ascii=False)
+            + "\n"
+            for x, h in zip(test, hyps)
+        )
     if os.path.exists(checkpoint_path):
         os.remove(checkpoint_path)
 
@@ -722,6 +700,10 @@ if __name__ == "__main__":
     parser.add_argument("--save-model", default=None)
     parser.add_argument("--lam", type=float, default=3.0)
     parser.add_argument("--lam-warmup", type=float, default=0.1)
+    parser.add_argument(
+        "--approx", choices=["upper", "center", "lower"], default="center"
+    )
+    parser.add_argument("--batch-baselines", action="store_true")
     parser.add_argument("--reinforce-samples", type=int, default=10)
     parser.add_argument(
         "--reward-workers", type=int, default=len(os.sched_getaffinity(0))

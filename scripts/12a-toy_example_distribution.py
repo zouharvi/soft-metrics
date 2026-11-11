@@ -72,7 +72,7 @@ def optimize(
             reward, samples = REINFORCE_METHODS[method]
             logits.grad = -reinforce_grad(
                 probs.detach(),
-                lambda s: reward(decode(s.tolist(), vocab, sep), ref),
+                lambda s, reward=reward: reward(decode(s.tolist(), vocab, sep), ref),
                 samples,
             )
         opt.step()

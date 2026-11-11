@@ -6,7 +6,6 @@ import math
 import os
 import random
 import re
-import time
 
 import langid
 import spacy
@@ -16,6 +15,7 @@ from simalign import SentenceAligner
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from soft_metrics.compute import (
+    APPROX,
     hard_bleu,
     hard_chrf,
     hard_rouge,
@@ -27,7 +27,7 @@ from soft_metrics.compute import (
 )
 from soft_metrics.compute_others import casas_loss, wang_loss, zhukov_loss
 from soft_metrics.subword_to_char_seqs import ZeroMassError, token_to_char_probs
-from soft_metrics.utils import get_data_raw, mean_and_ci, str_to_tensor
+from soft_metrics.utils import clock, get_data_raw, mean_and_ci, str_to_tensor
 
 LANGS = "eng_Latn---deu_Latn"
 PROMPT = (
@@ -40,7 +40,7 @@ SOFT_METRICS = {
     "bleu": (soft_bleu, 4),
     "rouge": (soft_rouge, 1),
 }
-APPROXES = ["upper", "center", "lower"]
+APPROXES: list[APPROX] = ["upper", "center", "lower"]
 BASELINE_LOSSES = {"zhukov": zhukov_loss, "wang": wang_loss, "casas": casas_loss}
 REWARDS = {
     "chrf": hard_chrf,
@@ -208,12 +208,6 @@ def token_words(strings: list[str]) -> tuple[list[int], list[str]]:
     for w, s in zip(word_of, strings):
         words[w] += s
     return word_of, [w.strip() for w in words]
-
-
-def clock() -> float:
-    if torch.cuda.is_available():
-        torch.cuda.synchronize()
-    return time.perf_counter()
 
 
 def forward(model, ids: list[int]):

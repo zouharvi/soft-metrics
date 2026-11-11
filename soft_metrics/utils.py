@@ -1,11 +1,11 @@
 import html
 import re
 import statistics
+import time
 from collections.abc import Sequence
 from typing import NamedTuple
 
 import torch
-
 
 BLOCK_TAG = r"</?(?:br|hr|p|div|li|ul|ol|tr|td|th|table|blockquote|h[1-6])\b[^<>]*>"
 INLINE_TAG = r"</?[a-zA-Z][^<>]*>"
@@ -16,7 +16,13 @@ class Item(NamedTuple):
     hyps: list[str]
     src: str = ""
     langs: str = ""
-    systems: dict[str, str] = {}
+    systems: dict[str, str] | None = None
+
+
+def clock() -> float:
+    if torch.cuda.is_available():
+        torch.cuda.synchronize()
+    return time.perf_counter()
 
 
 def clean(text: str) -> str:
@@ -31,7 +37,7 @@ def clean_item(item: Item) -> Item:
         ref=clean(item.ref),
         hyps=sorted({clean(x) for x in item.hyps} - {""}),
         src=clean(item.src),
-        systems={k: c for k, v in item.systems.items() if (c := clean(v))},
+        systems={k: c for k, v in (item.systems or {}).items() if (c := clean(v))},
     )
 
 
