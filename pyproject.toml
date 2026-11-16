@@ -16,7 +16,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-toy = [
+dev = [
     "langid",
     "matplotlib",
     "pyright",
