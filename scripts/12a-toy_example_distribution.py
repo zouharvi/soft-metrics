@@ -9,7 +9,8 @@ import time
 import torch
 import tqdm
 
-from soft_metrics.compute import (
+from soft_metrics.compute_others import casas_loss, wang_loss, zhukov_loss
+from soft_metrics.compute_toy import (
     hard_bleu,
     hard_chrf,
     hard_rouge,
@@ -18,7 +19,6 @@ from soft_metrics.compute import (
     soft_chrf,
     soft_rouge,
 )
-from soft_metrics.compute_others import casas_loss, wang_loss, zhukov_loss
 from soft_metrics.utils import Item, get_data_default, mean_and_ci, str_to_tensor
 
 SOFT_METRICS = {"chrf": soft_chrf, "bleu": soft_bleu, "rouge": soft_rouge}

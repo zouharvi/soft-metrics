@@ -16,7 +16,6 @@ from soft_metrics.compute import (
     hard_bleu,
     hard_chrf,
     hard_rouge,
-    reinforce_grad,
     soft_bleu,
     soft_chrf,
     soft_rouge,
@@ -117,9 +116,20 @@ for METRIC in METRICS:
             return join_str.join([vocab[idx.item()] for idx in indices])
 
         def get_reinforce_grad(K):
-            return reinforce_grad(
-                probs.detach(), lambda s: hard_fn(decode_sample(s), ref_str), K
-            )
+            with torch.no_grad():
+                probs_det = probs.detach()
+                samples = torch.multinomial(probs_det, K, replacement=True).T
+
+                rewards = torch.tensor(
+                    [hard_fn(decode_sample(samples[i]), ref_str) for i in range(K)]
+                )
+                baseline = rewards.mean()
+
+                samples_one_hot = F.one_hot(samples, num_classes=vocab_size).float()
+                grad = (
+                    (rewards - baseline).view(K, 1, 1) * (samples_one_hot - probs_det)
+                ).mean(dim=0)
+            return grad
 
         def evaluate_grads(g1, g2):
             g1_flat, g2_flat = g1.flatten(), g2.flatten()

@@ -14,7 +14,8 @@ import tqdm
 from simalign import SentenceAligner
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
-from soft_metrics.compute import (
+from soft_metrics.compute_others import casas_loss, wang_loss, zhukov_loss
+from soft_metrics.compute_toy import (
     APPROX,
     hard_bleu,
     hard_chrf,
@@ -25,7 +26,6 @@ from soft_metrics.compute import (
     soft_position_matches,
     soft_rouge,
 )
-from soft_metrics.compute_others import casas_loss, wang_loss, zhukov_loss
 from soft_metrics.subword_to_char_seqs import ZeroMassError, token_to_char_probs
 from soft_metrics.utils import clock, get_data_raw, mean_and_ci, str_to_tensor
 
