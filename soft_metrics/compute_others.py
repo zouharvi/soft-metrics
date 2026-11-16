@@ -8,9 +8,7 @@ from soft_metrics.compute import ngram_match_matrices
 WANG_WEIGHTS = (0.1, 0.3, 0.3, 0.3)
 
 
-def zhukov_overlaps(
-    hyp: torch.Tensor, ref: torch.Tensor, N: int
-) -> list[torch.Tensor]:
+def zhukov_overlaps(hyp: torch.Tensor, ref: torch.Tensor, N: int) -> list[torch.Tensor]:
     len_h = hyp.shape[0]
     len_r = ref.shape[0]
     max_l = min(len_h, len_r)
@@ -48,6 +46,25 @@ def zhukov_overlaps(
     return overlaps
 
 
+def first_occurrence(self_matches: torch.Tensor) -> torch.Tensor:
+    return (1 - self_matches.triu(1)).prod(-2)
+
+
+def batched_zhukov_overlaps(
+    hyp: torch.Tensor, ref: torch.Tensor, N: int
+) -> list[torch.Tensor]:
+    overlaps = []
+    for cross, ref_self in zip(
+        ngram_match_matrices(hyp, ref, N), ngram_match_matrices(ref, ref, N)
+    ):
+        counts = ref_self.sum(-1) * first_occurrence(ref_self)
+        others = cross.sum(-2, keepdim=True) - cross + 1
+        overlaps.append(
+            torch.minimum(cross, cross * counts[..., None, :] / others).sum((-2, -1))
+        )
+    return overlaps
+
+
 def expected_overlaps(
     hyp: torch.Tensor, ref: torch.Tensor, N: int
 ) -> list[torch.Tensor]:
@@ -55,23 +72,80 @@ def expected_overlaps(
     for matches, ref_matches in zip(
         ngram_match_matrices(hyp, ref, N), ngram_match_matrices(ref, ref, N)
     ):
-        counts = ref_matches.sum(-1)
-        others = 1 + matches.sum(0, keepdim=True) - matches
-        overlaps.append((matches / counts * (counts / others).clamp(max=1.0)).sum())
+        counts = ref_matches.sum(-1).clamp(min=1)[..., None, :]
+        others = 1 + matches.sum(-2, keepdim=True) - matches
+        overlaps.append(
+            (matches / counts * (counts / others).clamp(max=1.0)).sum((-2, -1))
+        )
     return overlaps
+
+
+def order_masks(
+    lengths: torch.Tensor, orders: int
+) -> tuple[torch.Tensor, torch.Tensor]:
+    offsets = torch.arange(orders, device=lengths.device)
+    valid = lengths[:, None] > offsets
+    return valid, (lengths[:, None] - offsets).clamp(min=1)
+
+
+def zhukov_loss(
+    hyp: torch.Tensor,
+    ref: torch.Tensor,
+    N: int = 4,
+    smooth: bool = False,
+    batched: bool = False,
+    lengths: torch.Tensor | None = None,
+) -> torch.Tensor:
+    if batched:
+        assert lengths is not None
+        overlaps = torch.stack(batched_zhukov_overlaps(hyp, ref, N), dim=-1)
+        valid, totals = order_masks(lengths, overlaps.shape[-1])
+        precisions = (overlaps + 1) / (totals + 1) if smooth else overlaps / totals
+        logs = precisions.add(1e-8).log() * valid
+        return -(logs.sum(-1) / valid.sum(-1)).exp()
+    precisions = [
+        (overlap + 1) / (hyp.shape[0] - n + 2)
+        if smooth
+        else overlap / (hyp.shape[0] - n + 1)
+        for n, overlap in enumerate(zhukov_overlaps(hyp, ref, N), start=1)
+    ]
+    return -torch.stack(precisions).add(1e-8).log().mean().exp()
+
+
+def wang_loss(
+    hyp: torch.Tensor,
+    ref: torch.Tensor,
+    weights: tuple[float, ...] = WANG_WEIGHTS,
+    batched: bool = False,
+    lengths: torch.Tensor | None = None,
+) -> torch.Tensor:
+    overlaps = expected_overlaps(hyp, ref, len(weights))
+    if batched:
+        assert lengths is not None
+        stacked = torch.stack(overlaps, dim=-1)
+        valid, totals = order_masks(lengths, stacked.shape[-1])
+        logs = (stacked / totals).add(1e-8).log() * valid
+        return -(logs * hyp.new_tensor(weights[: stacked.shape[-1]])).sum(-1)
+    return -sum(
+        (
+            weight * torch.log(overlap / (hyp.shape[0] - n) + 1e-8)
+            for n, (weight, overlap) in enumerate(zip(weights, overlaps))
+        ),
+        hyp.new_zeros(()),
+    )
 
 
 def casas_matches(
     cross: torch.Tensor, hyp_self: torch.Tensor, ref_self: torch.Tensor
 ) -> torch.Tensor:
-    hyp_valid = (1 - hyp_self.triu(1)).prod(0)
-    ref_valid = (1 - ref_self.triu(1)).prod(0)
+    hyp_valid = first_occurrence(hyp_self)
+    ref_valid = first_occurrence(ref_self)
     hyp_counts = hyp_valid * hyp_self.sum(-1)
     ref_counts = ref_valid * ref_self.sum(-1)
     return torch.minimum(
-        cross * hyp_counts[:, None] * ref_valid[None],
-        cross * ref_counts[None] * hyp_valid[:, None],
-    ).sum()
+        cross * hyp_counts[..., :, None] * ref_valid[..., None, :],
+        cross * ref_counts[..., None, :] * hyp_valid[..., :, None],
+    ).sum((-2, -1))
 
 
 def casas_overlaps(hyp: torch.Tensor, ref: torch.Tensor, N: int) -> list[torch.Tensor]:
@@ -83,6 +157,28 @@ def casas_overlaps(hyp: torch.Tensor, ref: torch.Tensor, N: int) -> list[torch.T
             ngram_match_matrices(ref, ref, N),
         )
     ]
+
+
+def casas_loss(
+    hyp: torch.Tensor,
+    ref: torch.Tensor,
+    N: int = 4,
+    eps: float = 1e-8,
+    batched: bool = False,
+    lengths: torch.Tensor | None = None,
+) -> torch.Tensor:
+    if batched:
+        assert lengths is not None
+        overlaps = torch.stack(casas_overlaps(hyp, ref, N), dim=-1)
+        valid, totals = order_masks(lengths, overlaps.shape[-1])
+        logs = (overlaps / totals).add(1e-8).log() * valid
+        return -((logs.sum(-1) / valid.sum(-1)).exp() + eps).log()
+    precisions = [
+        overlap / (hyp.shape[0] - n)
+        for n, overlap in enumerate(casas_overlaps(hyp, ref, N))
+    ]
+    score = torch.stack(precisions).add(1e-8).log().mean().exp()
+    return -torch.log(score + eps)
 
 
 def bleu_from_overlaps(
