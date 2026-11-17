@@ -22,6 +22,7 @@ def naive_subword_to_char(
     normalize: bool = True,
     skip_zero: bool = False,
     max_length: int | None = None,
+    eos_token_id: int | None = None,
 ) -> torch.Tensor:
     """Compute character probabilities over all token sequences using DP.
 
@@ -441,7 +442,7 @@ def main():
 
     sampled_lattices = top_p_sample_sequences(probabilities, 0.9, 100, eos_token_id=0)
 
-    res = tokens_to_char_dp(
+    res = naive_subword_to_char(
         probabilities,
         sampled_lattices,
         tok_to_char_vocab_mapping,

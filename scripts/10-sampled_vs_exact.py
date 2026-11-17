@@ -6,11 +6,11 @@ from typing import Tuple
 import torch
 import torch.nn.functional as F
 import tqdm
-from random import shuffle
+from random import Random
 
 from soft_metrics.subword_to_char_seqs import (
     efficient_subword_to_char,
-    tokens_to_char_dp,
+    naive_subword_to_char,
     top_p_sample_sequences,
 )
 from soft_metrics.utils import plot_probability_sequences, tokenize, seq_to_tensor
@@ -70,7 +70,7 @@ def prepare_wmt(limit=None, seed=0):
 
     generator = torch.Generator().manual_seed(seed)
 
-    shuffle(data)
+    Random(seed).shuffle(data)
 
     for item in data[:limit]:
 
@@ -103,7 +103,7 @@ def position_kl(input_t:torch.Tensor, target_t:torch.Tensor, epsilon=1e-8)->torc
     """
     max_length = max(input_t.shape[0], target_t.shape[0])
     if max_length == 0:
-        return input.sum() * 0
+        return (input_t.sum() + target_t.sum()) * 0
 
     def distribution(values):
         values = F.pad(values, (0, 0, 0, max_length - values.shape[0]))
@@ -113,7 +113,7 @@ def position_kl(input_t:torch.Tensor, target_t:torch.Tensor, epsilon=1e-8)->torc
 
     input_prob = distribution(input_t)
     target_prob = distribution(target_t)
-    return F.kl_div(target_prob.log(), input_prob, reduction="batchmean")
+    return F.kl_div(input_prob.log(), target_prob, reduction="batchmean")
 
 
 def position_tv(input_t: torch.Tensor, target_t: torch.Tensor) -> torch.Tensor:
@@ -196,13 +196,15 @@ if __name__ == "__main__":
     parser.add_argument("--trials", type=int, default=1)
     args = parser.parse_args()
     
-    if args.limit is not None and args.limit < 0:
-        parser.error("--limit must be nonnegative")
+    if args.limit is not None and args.limit <= 0:
+        parser.error("--limit must be positive")
+    if args.trials <= 0:
+        parser.error("--trials must be positive")
 
     k_samples_grid = [1,10,100,1000]
     data_splits = []
     for t in range(args.trials):
-        data_samples = list(prepare_wmt(limit=args.limit, seed=args.seed))
+        data_samples = list(prepare_wmt(limit=args.limit, seed=args.seed + t))
         data_splits.append(data_samples)
 
 
@@ -214,9 +216,9 @@ if __name__ == "__main__":
         top_character_matches_s = []
         tv_distances_s = []
         
-        for data_split in data_splits:
+        for trial, data_split in enumerate(data_splits):
             
-            generator = torch.Generator().manual_seed(args.seed)
+            generator = torch.Generator().manual_seed(args.seed + trial)
 
             kl_divs = 0.0
             exact_matches = 0.0
@@ -263,7 +265,7 @@ if __name__ == "__main__":
 
                 dp_start = perf_counter()
                 # exact
-                res_dp = tokens_to_char_dp(
+                res_dp = naive_subword_to_char(
                     probabilities,
                     sampled_lattices,
                     tok_to_char_vocab_mapping,
@@ -274,7 +276,8 @@ if __name__ == "__main__":
                 dp_end = perf_counter()
                 dp_seconds += dp_end - dp_start
 
-                kl = position_kl(res_approx, res_dp)
+                kl = position_kl(
+                    res_dp, res_approx)
                 kl_divs += kl.item()
                 exact_matches += expected_character_match(res_dp, res_approx, normalize=True).item()
                 top_character_matches += top_character_match(res_dp, res_approx, normalize=True).item()
@@ -290,17 +293,13 @@ if __name__ == "__main__":
                 #         "Exact Char Probability",
                 #     ],
                 # )
-            #if n_samples:
-                # print("Mean KL(DP||sampled): ", kl_divs / n_samples)
+            if n_samples:
                 kl_divs_s.append(kl_divs / n_samples)
-            #    print("Mean normalized exact match: ", exact_matches / n_samples)
                 exact_matches_s.append(exact_matches / n_samples)
-            #    print("Mean expected exact character match (ECM): ", expected_exact_character_matches / n_samples)
                 top_character_matches_s.append(top_character_matches / n_samples)
-            #    print("Mean total variation distance: ", tv_distances / n_samples)
                 tv_distances_s.append(tv_distances / n_samples)
-            if not n_samples:
-                print("No data points processed.")
+            else:
+                raise ValueError("No data points processed")
             # print(f"Performance over {n_samples} data points (CPU wall time):")
             # for label, seconds in (
             #     ("Path sampling", sampling_seconds),

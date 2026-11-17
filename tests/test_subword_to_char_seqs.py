@@ -89,6 +89,12 @@ class CharacterMarginalTests(unittest.TestCase):
         )
         torch.testing.assert_close(result, torch.tensor([[0.5, 0.5], [0.25, 0.25]]))
 
+    def test_exact_paths_continue_without_eos(self):
+        result = naive_subword_to_char(
+            torch.full((2, 2), 0.5), [], [(0,), (1,)], 2, normalize=False
+        )
+        torch.testing.assert_close(result, torch.full((2, 2), 0.5))
+
     def test_sampler_caps_length_without_forcing_eos(self):
         probabilities = torch.tensor([[0.0, 1.0]] * 3)
         for eos in (None, 0):
@@ -111,6 +117,18 @@ class CharacterMarginalTests(unittest.TestCase):
         )
         approx = F.pad(approx, (0, 0, 0, len(exact) - len(approx)))
         torch.testing.assert_close(approx, exact, atol=0.025, rtol=0)
+
+    def test_kl_direction(self):
+        approx = torch.tensor([[0.8, 0.2]])
+        exact = torch.tensor([[0.5, 0.5]])
+        expected = (exact * (exact.log() - approx.log())).sum()
+        torch.testing.assert_close(script["position_kl"](approx, exact), expected)
+
+    def test_kl_empty_inputs(self):
+        empty = torch.empty((0, 2), requires_grad=True)
+        result = script["position_kl"](empty, empty)
+        torch.testing.assert_close(result, torch.tensor(0.0))
+        self.assertEqual(torch.autograd.grad(result, empty)[0].shape, empty.shape)
 
     def test_kl_includes_missing_positions_and_has_finite_gradients(self):
         approx = torch.tensor([[1.0, 0.0]], requires_grad=True)
