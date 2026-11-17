@@ -15,6 +15,19 @@ dependencies = [
     "toml >= 0.10",
 ]
 
+[project.optional-dependencies]
+dev = [
+    "langid",
+    "matplotlib",
+    "pyright",
+    "requests",
+    "scipy",
+    "simalign",
+    "spacy",
+    "tqdm",
+    "transformers",
+]
+
 
 [project.urls]
 Repository = "https://github.com/zouharvi/soft-metrics"

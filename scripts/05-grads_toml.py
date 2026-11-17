@@ -21,16 +21,16 @@ from soft_metrics.compute import (
     soft_rouge,
 )
 from soft_metrics.compute_others import (
-    soft_bleu_casas,
-    soft_bleu_lower_zhukov,
-    soft_bleu_wang,
+    casas_bleu,
+    wang_bleu,
+    zhukov_bleu,
 )
 from soft_metrics.utils import get_data_default, tokenize
 
 data = random.Random(0).sample(get_data_default(), k=10)
 random.seed(0)
 
-METRICS = ["chrf", "bleu", "rouge"]
+METRICS = ["bleu", "rouge"]
 SAMPLE_COUNTS = [1, 100, 1_000, 10_000]
 FD_COUNTS = [1]
 MASTER_K = 100_000
@@ -166,15 +166,15 @@ for METRIC in METRICS:
 
             eval_soft = evaluate_grads(grad_master, grad_soft)
             eval_soft["time"] = soft_time
-            results_lists[f"soft_{bound_name}"][METRIC].append(eval_soft)
+            results_lists[bound_name][METRIC].append(eval_soft)
 
-        compute_soft("upper", soft_fn_upper)
-        compute_soft("center", soft_fn_center)
-        compute_soft("lower", soft_fn_lower)
+        compute_soft("soft_upper", soft_fn_upper)
+        compute_soft("soft_center", soft_fn_center)
+        compute_soft("soft_lower", soft_fn_lower)
         if METRIC == "bleu":
-            compute_soft("zhukov", soft_bleu_lower_zhukov)
-            compute_soft("casas", soft_bleu_casas)
-            compute_soft("wang", soft_bleu_wang)
+            compute_soft("zhukov", zhukov_bleu)
+            compute_soft("casas", casas_bleu)
+            compute_soft("wang", wang_bleu)
 
         # 3. REINFORCE Gradients Evaluation at different sample counts
         for k in SAMPLE_COUNTS:
@@ -266,13 +266,14 @@ final_results = {}
 for method in methods:
     final_results[method] = {}
     for metric in METRICS:
-        final_results[method][metric] = avg_dicts(results_lists[method][metric])
+        if results_lists[method][metric]:
+            final_results[method][metric] = avg_dicts(results_lists[method][metric])
 
 out_dir = "computed"
 if not os.path.exists(out_dir):
     os.makedirs(out_dir)
 
-toml_path = os.path.join(out_dir, "data_grad.toml")
+toml_path = os.path.join(out_dir, "data_grads.toml")
 with open(toml_path, "w") as f:
     toml.dump(final_results, f)
 

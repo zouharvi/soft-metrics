@@ -1,6 +1,5 @@
 import os
 import random
-import statistics
 
 import scipy.stats
 import toml
@@ -18,13 +17,13 @@ from soft_metrics.compute import (
     soft_rouge,
 )
 from soft_metrics.compute_others import (
-    soft_bleu_casas,
-    soft_bleu_lower_zhukov,
-    soft_bleu_wang,
+    casas_bleu,
+    wang_bleu,
+    zhukov_bleu,
 )
-from soft_metrics.utils import get_data_default, str_to_tensor
+from soft_metrics.utils import get_data_default, mean_and_ci, str_to_tensor
 
-data = random.Random(0).sample(get_data_default(), k=10)
+data = random.Random(0).sample(get_data_default(), k=100)
 random.seed(0)
 
 conditions = [
@@ -39,17 +38,6 @@ results = {}
 
 def get_mae(a, b):
     return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
-
-
-def mean_and_ci(values):
-    n = len(values)
-    if n > 1:
-        se = scipy.stats.sem(values)
-        t_crit = scipy.stats.t.ppf(0.975, n - 1)
-        return float(statistics.mean(values)), float(se * t_crit)
-    elif n == 1:
-        return float(values[0]), 0.0
-    return 0.0, 0.0
 
 
 def compute_correlations(metric_name, hyp_type, ref_type):
@@ -113,9 +101,9 @@ def compute_correlations(metric_name, hyp_type, ref_type):
                     * 100
                 )
 
-                v_z = soft_bleu_lower_zhukov(hyp_tensor, ref_tensor).item() * 100
-                v_c = soft_bleu_casas(hyp_tensor, ref_tensor).item() * 100
-                v_w = soft_bleu_wang(hyp_tensor, ref_tensor).item() * 100
+                v_z = zhukov_bleu(hyp_tensor, ref_tensor).item() * 100
+                v_c = casas_bleu(hyp_tensor, ref_tensor).item() * 100
+                v_w = wang_bleu(hyp_tensor, ref_tensor).item() * 100
 
                 item_z.append(v_z)
                 item_c.append(v_c)

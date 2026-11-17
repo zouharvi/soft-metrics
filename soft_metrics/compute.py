@@ -11,6 +11,23 @@ from soft_metrics import utils
 APPROX = Literal["upper", "lower", "center"]
 
 
+def ngram_match_matrices(
+    a: torch.Tensor,
+    b: torch.Tensor,
+    N: int,
+) -> list[torch.Tensor]:
+    char_matches = a @ b.transpose(-2, -1)
+    matrices = []
+    ngram_matches = char_matches
+    for n in range(1, min(N, a.shape[-2], b.shape[-2]) + 1):
+        if n > 1:
+            ngram_matches = (
+                ngram_matches[..., :-1, :-1] * char_matches[..., n - 1 :, n - 1 :]
+            )
+        matrices.append(ngram_matches)
+    return matrices
+
+
 def soft_match(
     hyp: torch.Tensor,  # (len_h, Sigma/Vocab)
     ref: torch.Tensor,  # (len_r, Sigma/Vocab)
@@ -39,22 +56,24 @@ def soft_match(
     if not clipped:
         return ngram_matches.sum()
 
-    hyp_char_matches = hyp @ hyp.T
-    hyp_ngram_matches = torch.ones(len_h - n + 1, len_h - n + 1, device=hyp.device)
+    ref_char_matches = ref @ ref.T
+    ref_ngram_matches = torch.ones(len_r - n + 1, len_r - n + 1, device=ref.device)
     for k in range(n):
-        hyp_ngram_matches = (
-            hyp_ngram_matches
-            * hyp_char_matches[k : k + len_h - n + 1, k : k + len_h - n + 1]
+        ref_ngram_matches = (
+            ref_ngram_matches
+            * ref_char_matches[k : k + len_r - n + 1, k : k + len_r - n + 1]
         )
+    diag_mask = torch.eye(len_r - n + 1, dtype=torch.bool, device=ref.device)
+    ref_ngram_matches = ref_ngram_matches.masked_fill(diag_mask, 1.0)
 
-    c_h = hyp_ngram_matches.sum(dim=1)  # mu_h
-    c_r = ngram_matches.sum(dim=1)  # mu_r
+    c_h = ngram_matches.sum(dim=0)  # mu_h
+    c_r = ref_ngram_matches.sum(dim=1)  # mu_r
 
     if approx == "upper":
         raw_match_tensor = torch.minimum(c_h, c_r)
     else:
-        var_h = (hyp_ngram_matches * (1.0 - hyp_ngram_matches)).sum(dim=1)
-        var_r = (ngram_matches * (1.0 - ngram_matches)).sum(dim=1)
+        var_h = (ngram_matches * (1.0 - ngram_matches)).sum(dim=0)
+        var_r = (ref_ngram_matches * (1.0 - ref_ngram_matches)).sum(dim=1)
 
         diff = c_h - c_r
         sqrt_term = torch.sqrt(diff**2 + var_h + var_r + 1e-8)
@@ -69,7 +88,7 @@ def soft_match(
         else:
             raise ValueError(f"Unknown approx: {approx}")
 
-    raw_match = (raw_match_tensor / torch.clamp(c_h, min=1e-8)).sum()
+    raw_match = (raw_match_tensor / torch.clamp(c_r, min=1e-8)).sum()
 
     unclipped_match = ngram_matches.sum()
     max_possible = min(len_h - n + 1, len_r - n + 1)
@@ -395,12 +414,13 @@ def soft_bleu(
         prec = soft_precision(hyp, ref, n=n, clipped=clipped, approx=approx)
 
         if n == 1:
-            log_precisions_sum += torch.log(prec + 1e-8)
+            log_precisions_sum += torch.log(prec + 1e-12)
         else:
-            if prec.item() <= 1e-8:
+            if prec.item() == 0.0:
                 smooth_value *= 0.5
-            smoothed_prec = smooth_value / total_ngrams
-            log_precisions_sum += torch.log(torch.clamp(prec, min=smoothed_prec))
+                smoothed_prec = smooth_value / total_ngrams
+                prec = torch.clamp(prec, min=smoothed_prec)
+            log_precisions_sum += torch.log(prec + 1e-12)
 
     effective_n = min(N, len_h, len_r)
     if effective_n == 0:

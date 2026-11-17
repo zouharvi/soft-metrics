@@ -2,8 +2,14 @@
 data/
 typst/
 computed/
+computed_legacy/
 *.log
 *.out
+
+# added by maike
+myjob.sh
+myjob_1cpu.sh
+z_outputs
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
@@ -223,3 +229,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Cloned baseline repositories
+baselines/

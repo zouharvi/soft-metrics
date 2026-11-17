@@ -1,20 +1,52 @@
+import html
+import re
 import statistics
+import time
 from collections.abc import Sequence
 from typing import NamedTuple
 
 import torch
 
+BLOCK_TAG = r"</?(?:br|hr|p|div|li|ul|ol|tr|td|th|table|blockquote|h[1-6])\b[^<>]*>"
+INLINE_TAG = r"</?[a-zA-Z][^<>]*>"
+
 
 class Item(NamedTuple):
     ref: str
     hyps: list[str]
+    src: str = ""
+    langs: str = ""
+    systems: dict[str, str] | None = None
 
 
-def get_data_raw() -> list[Item]:
+def clock() -> float:
+    if torch.cuda.is_available():
+        torch.cuda.synchronize()
+    return time.perf_counter()
+
+
+def clean(text: str) -> str:
+    text = html.unescape(text)
+    text = re.sub(BLOCK_TAG, " ", text, flags=re.IGNORECASE)
+    text = re.sub(INLINE_TAG, "", text)
+    return " ".join(text.split())
+
+
+def clean_item(item: Item) -> Item:
+    return item._replace(
+        ref=clean(item.ref),
+        hyps=sorted({clean(x) for x in item.hyps} - {""}),
+        src=clean(item.src),
+        systems={k: c for k, v in (item.systems or {}).items() if (c := clean(v))},
+    )
+
+
+def get_data_raw(cleaned: bool = False) -> list[Item]:
     import contextlib
     import glob
     import json
     import os
+    import shutil
     import zipfile
 
     import requests
@@ -29,17 +61,17 @@ def get_data_raw() -> list[Item]:
             with open("data/campaign_sources.zip", "wb") as f:
                 f.write(r.content)
             with zipfile.ZipFile("data/campaign_sources.zip", "r") as zip_ref:
-                zip_ref.extractall("data")
+                zip_ref.extractall("data/campaign_sources")
             data = []
-            for fname in glob.glob("data/*.json"):
+            for fname in sorted(glob.glob("data/campaign_sources/*.json")):
+                langs = os.path.basename(fname).removesuffix(".json")
                 with open(fname, "r") as f:
-                    data.extend(json.load(f)["data"])
-                # remove file
-                os.remove(fname)
+                    data.extend((langs, doc) for doc in json.load(f)["data"])
+            shutil.rmtree("data/campaign_sources")
             os.remove("data/campaign_sources.zip")
 
             data_items = []
-            for item in [item for doc in data for item in doc]:
+            for langs, item in [(langs, item) for langs, doc in data for item in doc]:
                 hyps = item["tgt"]
                 if "Human (from scratch)" in hyps:
                     ref = hyps.pop("Human (from scratch)")
@@ -47,8 +79,17 @@ def get_data_raw() -> list[Item]:
                     ref = hyps.pop("Human (postediting)")
                 else:
                     continue
-                hyps = list({x.strip() for x in hyps.values() if x.strip()})
-                data_items.append(Item(ref=ref, hyps=hyps))
+                data_items.append(
+                    Item(
+                        ref=ref,
+                        hyps=sorted({x.strip() for x in hyps.values() if x.strip()}),
+                        src=item.get("src_text") or "",
+                        langs=langs,
+                        systems={
+                            k: v.strip() for k, v in hyps.items() if (v or "").strip()
+                        },
+                    )
+                )
 
             with open("data/wmt26-pearmut.json", "w") as f:
                 json.dump(
@@ -59,12 +100,16 @@ def get_data_raw() -> list[Item]:
                 )
 
         with open("data/wmt26-pearmut.json", "r") as f:
-            data_items = [Item(**item) for item in json.load(f)]
-    return data_items
+            data_items = [
+                Item(**{k: v for k, v in item.items() if k in Item._fields})
+                for item in json.load(f)
+            ]
+    return [clean_item(x) for x in data_items] if cleaned else data_items
 
 
-def get_data_default(min_length:int, max_length:int) -> list[Item]:
-    data = get_data_raw()
+
+def get_data_default(cleaned: bool = False, min_length:int = 10, max_length:int=50) -> list[Item]:
+    data = get_data_raw(cleaned)
     # reference length at least 10 words for stability
     data = [
         x
@@ -105,14 +150,28 @@ def evaluate_ordering(
     return statistics.mean(corrs)
 
 
-def str_to_tensor(x: str | list[str]) -> torch.Tensor:
+def mean_and_ci(values):
+    import scipy.stats
+
+    n = len(values)
+    if n > 1:
+        se = scipy.stats.sem(values)
+        t_crit = scipy.stats.t.ppf(0.975, n - 1)
+        return float(statistics.mean(values)), float(se * t_crit)
+    elif n == 1:
+        return float(values[0]), 0.0
+    return 0.0, 0.0
+
+
+def str_to_tensor(
+    x: str | list[str], vocab: Sequence[str] | None = None
+) -> torch.Tensor:
     """
     Convert a string to a one-hot tensor based on the observed Sigma/Vocab.
     """
 
-    vocab = set(x)
-    tensor = torch.zeros((len(x), len(vocab)))
-    vocab_to_i = {c: i for i, c in enumerate(vocab)}
+    vocab_to_i = {c: i for i, c in enumerate(set(x) if vocab is None else vocab)}
+    tensor = torch.zeros((len(x), len(vocab_to_i)))
     for i, c in enumerate(x):
         tensor[i, vocab_to_i[c]] = 1.0
     return tensor

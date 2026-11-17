@@ -195,5 +195,5 @@ plt.tight_layout(pad=0.2, h_pad=2.0)
 
 if not os.path.exists("computed"):
     os.makedirs("computed")
-plt.savefig("computed/absolute_error.svg")
+plt.savefig("computed/points.svg")
 plt.show()

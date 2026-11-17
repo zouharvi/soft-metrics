@@ -7,8 +7,8 @@ from .compute import (
     soft_rouge,
 )
 from .compute_others import (
-    soft_bleu_casas,
-    soft_bleu_lower_zhukov,
-    soft_bleu_wang,
+    casas_bleu,
+    wang_bleu,
+    zhukov_bleu,
 )
 from .utils import str_to_tensor
