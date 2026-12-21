@@ -169,7 +169,7 @@ def str_to_tensor(
     Convert a string to a one-hot tensor based on the observed Sigma/Vocab.
     """
 
-    vocab_to_i = {c: i for i, c in enumerate(set(x) if vocab is None else vocab)}
+    vocab_to_i = {c: i for i, c in enumerate(sorted(set(x)) if vocab is None else vocab)}
     tensor = torch.zeros((len(x), len(vocab_to_i)))
     for i, c in enumerate(x):
         tensor[i, vocab_to_i[c]] = 1.0

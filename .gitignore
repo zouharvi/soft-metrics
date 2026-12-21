@@ -5,6 +5,9 @@ computed/
 computed_legacy/
 *.log
 *.out
+video/
+gemini.sh
+gemini.py
 
 # added by maike
 myjob.sh

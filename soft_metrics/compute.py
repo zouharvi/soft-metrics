@@ -43,11 +43,13 @@ def soft_match(
     len_h, _ = hyp.shape
 
     if len_h < n or len_r < n:
-        return torch.tensor(0.0, device=hyp.device)
+        return torch.tensor(0.0, device=hyp.device, dtype=hyp.dtype)
 
     char_matches = hyp @ ref.T  # (len_h, len_r)
 
-    ngram_matches = torch.ones(len_h - n + 1, len_r - n + 1, device=hyp.device)
+    ngram_matches = torch.ones(
+        len_h - n + 1, len_r - n + 1, device=hyp.device, dtype=hyp.dtype
+    )
     for k in range(n):
         ngram_matches = (
             ngram_matches * char_matches[k : k + len_h - n + 1, k : k + len_r - n + 1]
@@ -57,7 +59,9 @@ def soft_match(
         return ngram_matches.sum()
 
     ref_char_matches = ref @ ref.T
-    ref_ngram_matches = torch.ones(len_r - n + 1, len_r - n + 1, device=ref.device)
+    ref_ngram_matches = torch.ones(
+        len_r - n + 1, len_r - n + 1, device=ref.device, dtype=ref.dtype
+    )
     for k in range(n):
         ref_ngram_matches = (
             ref_ngram_matches
@@ -109,7 +113,7 @@ def soft_precision(
     approx: APPROX = "center",
 ) -> torch.Tensor:
     if hyp.shape[0] < n:
-        return torch.tensor(0.0, device=hyp.device)
+        return torch.tensor(0.0, device=hyp.device, dtype=hyp.dtype)
     return soft_match(hyp, ref, n=n, clipped=clipped, approx=approx) / (
         hyp.shape[0] - n + 1
     )
@@ -123,7 +127,7 @@ def soft_recall(
     approx: APPROX = "center",
 ) -> torch.Tensor:
     if ref.shape[0] < n:
-        return torch.tensor(0.0, device=hyp.device)
+        return torch.tensor(0.0, device=hyp.device, dtype=hyp.dtype)
     return soft_match(hyp, ref, n=n, clipped=clipped, approx=approx) / (
         ref.shape[0] - n + 1
     )
@@ -382,7 +386,7 @@ def hard_bleu(
 
         log_precisions_sum += math.log(prec)
 
-    effective_n = min(N, len_h, len_r)
+    effective_n = min(N, len_h)
     if effective_n == 0:
         return 0.0
 
@@ -400,11 +404,11 @@ def soft_bleu(
     len_r = ref.shape[0]
 
     if len_h == 0 or len_r == 0:
-        return torch.tensor(0.0, device=hyp.device)
+        return torch.tensor(0.0, device=hyp.device, dtype=hyp.dtype)
 
     brevity = 1.0 if len_h > len_r else math.exp(1 - len_r / len_h)
 
-    log_precisions_sum = torch.tensor(0.0, device=hyp.device)
+    log_precisions_sum = torch.tensor(0.0, device=hyp.device, dtype=hyp.dtype)
     smooth_value = 1.0
     for n in range(1, N + 1):
         total_ngrams = len_h - n + 1
@@ -422,8 +426,8 @@ def soft_bleu(
                 prec = torch.clamp(prec, min=smoothed_prec)
             log_precisions_sum += torch.log(prec + 1e-12)
 
-    effective_n = min(N, len_h, len_r)
+    effective_n = min(N, len_h)
     if effective_n == 0:
-        return torch.tensor(0.0, device=hyp.device)
+        return torch.tensor(0.0, device=hyp.device, dtype=hyp.dtype)
 
     return brevity * torch.exp(log_precisions_sum / effective_n)
