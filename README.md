@@ -1,4 +1,4 @@
-# Soft Metrics: Continuous Relaxations of ChrF, BLEU, and ROUGE
+# Soft Metrics: Continuous Relaxations of ChrF, BLEU, and ROUGE <br> [![PyPI version](https://badgen.net/pypi/v/soft-metrics/)](https://pypi.org/project/soft-metrics/) [![PyPI download/month](https://img.shields.io/pypi/dm/soft-metrics.svg)](https://pypi.org/project/soft-metrics/) [![PyPI license](https://badgen.net/pypi/license/soft-metrics/)](https://pypi.org/project/soft-metrics/) [![release status](https://github.com/zouharvi/soft-metrics/actions/workflows/release.yml/badge.svg)](https://github.com/zouharvi/soft-metrics/actions/workflows/release.yml) [![arXiv](https://img.shields.io/badge/arXiv-2612.XXXXX-b31b1b.svg?style=flat)](https://arxiv.org/abs/2612.XXXXX)
 
 > **Abstract:**
 > Automatic surface-level metrics such as ChrF, BLEU, and ROUGE are widely used to measure text output quality.
