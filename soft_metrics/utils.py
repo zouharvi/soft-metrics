@@ -107,13 +107,14 @@ def get_data_raw(cleaned: bool = False) -> list[Item]:
     return [clean_item(x) for x in data_items] if cleaned else data_items
 
 
-def get_data_default(cleaned: bool = False) -> list[Item]:
+
+def get_data_default(cleaned: bool = False, min_length:int = 10, max_length:int=50) -> list[Item]:
     data = get_data_raw(cleaned)
     # reference length at least 10 words for stability
     data = [
         x
         for x in data
-        if len(x.ref.split()) >= 10 and len(x.ref.split()) < 50 and len(x.hyps) >= 10
+        if len(x.ref.split()) >= min_length and len(x.ref.split()) < max_length and len(x.hyps) >= min_length
     ]
     return data
 
@@ -195,6 +196,13 @@ def tokenize(x: str) -> list[str]:
     """
     return x.split()
 
+def seq_to_tensor(seq:list[str], vocab: dict) -> torch.Tensor:
+    vocab_size = len(vocab)
+    
+    t = torch.zeros(len(seq), vocab_size)
+    for i, tok in enumerate(seq):
+        t[i, vocab[tok]] = 1.0
+    return t
 
 def plot_probability_sequences(
     probabilities: list[torch.Tensor],

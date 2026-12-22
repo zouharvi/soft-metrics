@@ -22,11 +22,13 @@ def naive_subword_to_char(
     normalize: bool = True,
     skip_zero: bool = False,
     max_length: int | None = None,
+    eos_token_id: int | None = None,
 ) -> torch.Tensor:
     """Compute character probabilities over all token sequences using DP.
 
     ``sampled_paths`` is unused, but kept for compatibility with tok_to_char.
-    EOS comes from the token mapping. ``normalize`` normalizes nonzero rows.
+    When ``eos_token_id`` is supplied, its characters are emitted and that path
+    stops. ``normalize=False`` retains position-existence probabilities.
     """
     if probabilities.ndim != 2:
         raise ValueError("probabilities must have shape (L, vocabulary_size)")
@@ -63,7 +65,8 @@ def naive_subword_to_char(
             mass = dp[:num_starts] * step[token_id]
             for offset, char_id in enumerate(token):
                 char_probs[offset : offset + num_starts, char_id] += mass
-            new_dp[len(token) : len(token) + num_starts] += mass
+            if token_id != eos_token_id:
+                new_dp[len(token) : len(token) + num_starts] += mass
 
         dp = new_dp
 
@@ -78,6 +81,10 @@ def naive_subword_to_char(
 def _top_p_distribution(
     distribution: torch.Tensor, p: float
 ) -> tuple[torch.Tensor, torch.Tensor]:
+    if p == 1.0:
+        token_ids = torch.nonzero(distribution > 0, as_tuple=True)[0]
+        weights = distribution[token_ids]
+        return token_ids, weights / weights.sum()
     sorted_probs, sorted_ids = torch.sort(distribution, descending=True)
     cumulative_probs = torch.cumsum(sorted_probs, dim=0)
     keep = (cumulative_probs - sorted_probs < p) & (sorted_probs > 0)
@@ -101,12 +108,14 @@ def top_p_sample_sequences(
     paths, each with length at most ``L``.
     """
     if L is None:
-        L = probabilities.shape[0] * 2
+        L = probabilities.shape[0]
+    if L < 0:
+        raise ValueError("L must be nonnegative")
 
     paths: list[list[torch.Tensor]] = [[] for _ in range(k)]
     active_paths = list(range(k))
 
-    for distribution in probabilities:
+    for distribution in probabilities[:L]:
         if not active_paths:
             break
 
@@ -121,9 +130,6 @@ def top_p_sample_sequences(
 
         still_active: list[int] = []
         for path_index, sampled_id in zip(active_paths, sampled_ids):
-            if len(paths[path_index]) == L - 1 and sampled_id.item() != eos_token_id:
-                # discard sampled index if reached max length and use eos id instead
-                sampled_id = torch.tensor(eos_token_id)
             paths[path_index].append(sampled_id)
             if eos_token_id is None or sampled_id.item() != eos_token_id:
                 still_active.append(path_index)
@@ -172,6 +178,8 @@ def token_to_char_probs(
     concatenated, producing one variable-length character lattice per path.
     Prefix membership is indexed once, and rows shared by paths at the same
     token position are computed once while retaining their autograd graph.
+    Token character sequences must be unique and prefix-free. Include an
+    explicit end-of-token character in the mapping when tokens share prefixes.
     """
     if probabilities.ndim != 2:
         raise ValueError("probabilities must have shape (L, vocabulary_size)")
@@ -188,6 +196,12 @@ def token_to_char_probs(
         return []
 
     prefix_members = build_prefix_index(token_characters, character_vocab_size)
+
+    if any(characters in prefix_members for characters in token_characters):
+        raise ValueError(
+            "token character sequences must be prefix-free; add an explicit "
+            "end-of-token character to the mapping"
+        )
 
     prefix_indices: dict[tuple[int, ...], tuple[torch.Tensor, torch.Tensor]] = {}
     row_cache: dict[tuple[int, tuple[int, ...]], torch.Tensor] = {}
@@ -347,7 +361,7 @@ def efficient_subword_to_char(
     """Approximate one character sequence using only sampled token lattices.
 
     Each sampled token path is first converted to an aligned character lattice
-    by :func:`marginalize_token_distributions_over_paths`. Those lattices are
+    by :func:`token_to_char_probs`. Those lattices are
     then averaged at every absolute character position.
 
     With ``normalize=True``, a position is averaged over sampled paths that
