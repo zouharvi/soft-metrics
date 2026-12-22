@@ -1,4 +1,4 @@
-# Soft Metrics: Continuous Relaxations of ChrF, BLEU, and ROUGE <br> [![PyPI version](https://badgen.net/pypi/v/soft-metrics/)](https://pypi.org/project/soft-metrics/) [![PyPI download/month](https://img.shields.io/pypi/dm/soft-metrics.svg)](https://pypi.org/project/soft-metrics/) [![PyPI license](https://badgen.net/pypi/license/soft-metrics/)](https://pypi.org/project/soft-metrics/) [![release status](https://github.com/zouharvi/soft-metrics/actions/workflows/release.yml/badge.svg)](https://github.com/zouharvi/soft-metrics/actions/workflows/release.yml) [![arXiv](https://img.shields.io/badge/arXiv-2612.XXXXX-b31b1b.svg?style=flat)](https://arxiv.org/abs/2612.XXXXX)
+# Soft Metrics: Continuous Relaxations of ChrF, BLEU, and ROUGE <br> [![PyPI version](https://badgen.net/pypi/v/soft-metrics/)](https://pypi.org/project/soft-metrics/) [![PyPI download/month](https://img.shields.io/pypi/dm/soft-metrics.svg)](https://pypi.org/project/soft-metrics/) [![PyPI license](https://badgen.net/pypi/license/soft-metrics/)](https://pypi.org/project/soft-metrics/) [![release status](https://github.com/zouharvi/soft-metrics/actions/workflows/release.yml/badge.svg)](https://github.com/zouharvi/soft-metrics/actions/workflows/release.yml) [![arXiv](https://img.shields.io/badge/arXiv-2612.34587-b31b1b.svg?style=flat)](https://arxiv.org/abs/2612.34587)
 
 > **Abstract:**
 > Automatic surface-level metrics such as ChrF, BLEU, and ROUGE are widely used to measure text output quality.
@@ -7,6 +7,8 @@
 > This work presents soft-ChrF, soft-BLEU, and soft-ROUGE as continuous approximations of their "hard" counterparts, replacing discrete n-gram matching with expected n-gram counts.
 > We show that the soft metrics are equivalent to the hard versions in deterministic cases.
 > On probabilistic inputs, they align with expected hard scores and provide gradient directions matching REINFORCE, at substantially lower computational cost.
+
+This repository contains the experiment scripts and package for the paper [Soft Metrics: Continuous Relaxations of ChrF, BLEU, and ROUGE](https://arxiv.org/abs/2612.34587).
 
 ## Installation
 
@@ -207,12 +209,12 @@ If you use this package or paper, please cite:
 
 ```bibtex
 @misc{zouhar2026softmetrics,
-      title={Soft Metrics: Continuous Relaxations of {ChrF}, {BLEU}, and {ROUGE}},
-      author={Vil{\'e}m Zouhar and Niyati Bafna and Maike Z{\"u}fle and Evgeniia Tokarchuk and Pinzhen Chen and B{\'e}ni Egressy},
-      year={2026},
-      eprint={2612.XXXXX},
-      archivePrefix={arXiv},
-      primaryClass={cs.CL},
-      url={https://arxiv.org/abs/2612.XXXXX},
+	title={Soft Metrics: Continuous Relaxations of {ChrF}, {BLEU}, and {ROUGE}},
+	author={Vil{\'e}m Zouhar and Niyati Bafna and Maike Z{\"u}fle and Evgeniia Tokarchuk and Pinzhen Chen and B{\'e}ni Egressy},
+	year={2026},
+	eprint={2612.34587},
+	archivePrefix={arXiv},
+	primaryClass={cs.CL},
+	url={https://arxiv.org/abs/2612.34587},
 }
 ```
