@@ -1,18 +1,22 @@
 [project]
 name = "soft-metrics"
-version = "0.0.0"
-license = { text = "MIT" }
-requires-python = ">=3.12"
+version = "0.1.0"
+description = "Continuous, differentiable PyTorch relaxations of ChrF, BLEU, and ROUGE."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
 authors = [{ name = "Vilém Zouhar", email = "vilem.zouhar@gmail.com" }]
 keywords = [
     "evaluation",
     "machine translation",
     "chrf",
-    "automated metrics"
+    "bleu",
+    "rouge",
+    "automated metrics",
+    "differentiable",
 ]
 dependencies = [
-    "torch >= 2.14",
-    "toml >= 0.10",
+    "torch >= 2.0",
 ]
 
 [project.optional-dependencies]
@@ -24,6 +28,8 @@ dev = [
     "scipy",
     "simalign",
     "spacy",
+    "tokenizers",
+    "toml >= 0.10",
     "tqdm",
     "transformers",
 ]
@@ -36,8 +42,11 @@ Issues = "https://github.com/zouharvi/soft-metrics/issues"
 [tool.setuptools]
 packages = ["soft_metrics"]
 
+[tool.setuptools.package-data]
+soft_metrics = ["py.typed"]
+
 [build-system]
-requires = ["setuptools>=61.0", "wheel"]
+requires = ["setuptools>=77.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [tool.ruff.lint]
